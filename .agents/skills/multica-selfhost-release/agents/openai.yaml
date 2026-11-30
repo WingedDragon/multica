@@ -1,4 +1,4 @@
 interface:
   display_name: "Multica Selfhost Release"
-  short_description: "Choose upstream sync, deploy, and package Multica"
-  default_prompt: "Use $multica-selfhost-release on my-mini to sync upstream, deploy to dj, update both CLIs, package the macOS app, and install it on my-mbp."
+  short_description: "Build and deploy pinned self-host containers"
+  default_prompt: "Use $multica-selfhost-release on my-mini to sync upstream, build pinned Linux/amd64 images, deploy to dj with Docker Compose, update both CLIs, and package/install the macOS app on my-mbp."

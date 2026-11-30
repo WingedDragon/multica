@@ -1,0 +1,26 @@
+# Release-only deployment for dj. The host already owns PostgreSQL, TLS ingress,
+# and the upload directory; do not start or publish replacement infrastructure.
+name: multica-selfhost
+
+services:
+  backend:
+    image: multica-selfhost-backend:${MULTICA_RELEASE_HEAD:?MULTICA_RELEASE_HEAD is required}
+    network_mode: host
+    user: "${MULTICA_CONTAINER_UID:?MULTICA_CONTAINER_UID is required}:${MULTICA_CONTAINER_GID:?MULTICA_CONTAINER_GID is required}"
+    env_file:
+      - .env
+    environment:
+      PORT: "8080"
+    volumes:
+      - ./data/uploads:/app/data/uploads
+    restart: unless-stopped
+
+  frontend:
+    image: multica-selfhost-web:${MULTICA_RELEASE_HEAD:?MULTICA_RELEASE_HEAD is required}
+    network_mode: host
+    env_file:
+      - .env
+    environment:
+      HOSTNAME: "0.0.0.0"
+      PORT: "3000"
+    restart: unless-stopped

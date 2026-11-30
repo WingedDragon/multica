@@ -3,6 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TMP="$(mktemp -d)"
+SOURCE_REPO="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
 trap 'rm -rf "$TMP"' EXIT
 
 FAKE_BIN="$TMP/bin"
@@ -13,12 +14,23 @@ LOG="$TMP/commands.log"
 mkdir -p "$FAKE_BIN" "$REPO/server/bin" "$HOME_DIR/.multica"
 printf '{}\n' >"$HOME_DIR/.multica/desktop.json"
 : >"$LOG"
+mkdir -p "$REPO/.agents/skills/multica-selfhost-release/scripts"
+cat >"$REPO/.agents/skills/multica-selfhost-release/scripts/build_images.sh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "build_images $*" >>"$MULTICA_TEST_LOG"
+test "$#" -eq 2
+test "$1" = "abc1234deadbeef"
+printf 'test image archive\n' >"$2"
+SH
+chmod 0755 "$REPO/.agents/skills/multica-selfhost-release/scripts/build_images.sh"
 
 cat >"$FAKE_BIN/git" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 echo "git $*" >>"$MULTICA_TEST_LOG"
 case "$*" in
+  "diff --quiet"|"diff --cached --quiet") ;;
   "rev-parse --abbrev-ref HEAD") echo "feature/selfhost-cli-update" ;;
   "status --porcelain") ;;
   "status --porcelain -- apps/web/next-env.d.ts") ;;
@@ -47,6 +59,8 @@ case "$*" in
   "describe --tags --always --dirty") echo "v0.0.0-test" ;;
   "rev-parse HEAD") echo "abc1234deadbeef" ;;
   "rev-parse --short HEAD") echo "abc1234" ;;
+  "fetch wingeddragon feature/selfhost-cli-update") ;;
+  "merge --ff-only wingeddragon/feature/selfhost-cli-update") ;;
   *) echo "unexpected git $*" >&2; exit 9 ;;
 esac
 SH
@@ -76,21 +90,6 @@ BIN
 chmod 0755 "$out"
 SH
 
-cat >"$FAKE_BIN/pnpm" <<'SH'
-#!/usr/bin/env bash
-set -euo pipefail
-echo "pnpm $*" >>"$MULTICA_TEST_LOG"
-case "$*" in
-  "--filter @multica/web typecheck") ;;
-  "--filter @multica/web build")
-    mkdir -p apps/web/.next
-    printf 'build-id\n' >apps/web/.next/BUILD_ID
-    printf '{}\n' >apps/web/.next/routes-manifest.json
-    printf '{}\n' >apps/web/.next/prerender-manifest.json
-    ;;
-  *) echo "unexpected pnpm $*" >&2; exit 9 ;;
-esac
-SH
 
 cat >"$FAKE_BIN/brew" <<'SH'
 #!/usr/bin/env bash
@@ -114,32 +113,122 @@ cat >"$FAKE_BIN/scp" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 echo "scp $*" >>"$MULTICA_TEST_LOG"
-SH
-
-cat >"$FAKE_BIN/tar" <<'SH'
-#!/usr/bin/env bash
-set -euo pipefail
-echo "tar $*" >>"$MULTICA_TEST_LOG"
-archive=""
-prev=""
-for arg in "$@"; do
-  if [ "$prev" = "-czf" ]; then
-    archive="$arg"
+if [ "${MULTICA_TEST_EXEC_SSH:-0}" = "1" ]; then
+  source=""
+  destination=""
+  while [ "$#" -gt 0 ]; do
+    if [ "$1" = "-o" ]; then shift 2; continue; fi
+    source="$1"
+    destination="$2"
     break
-  fi
-  prev="$arg"
-done
-if [ -n "$archive" ]; then
-  : >"$archive"
+  done
+  case "$destination" in
+    "${MULTICA_REMOTE_HOST:-dj}:/tmp/multica-images-"*.tar)
+      cp "$source" "${destination#*:}"
+      ;;
+  esac
 fi
 SH
-
 cat >"$FAKE_BIN/ssh" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 echo "ssh $*" >>"$MULTICA_TEST_LOG"
-cat >>"$MULTICA_TEST_LOG"
+if [ "${MULTICA_TEST_EXEC_SSH:-0}" != "1" ]; then
+  cat >>"$MULTICA_TEST_LOG"
+  exit 0
+fi
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "-o" ]; then shift 2; continue; fi
+  shift
+  break
+done
+remote_command="${1:-}"
+if [ -z "$remote_command" ]; then
+  echo "ssh fake received no remote command" >&2
+  exit 9
+fi
+/bin/bash -c "$remote_command"
 SH
+cat >"$FAKE_BIN/sudo" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "sudo $*" >>"$MULTICA_TEST_LOG"
+"$@"
+SH
+
+cat >"$FAKE_BIN/systemctl" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "systemctl $*" >>"$MULTICA_TEST_LOG"
+case "$*" in
+  "enable --now docker.service") ;;
+  "disable --now multica-backend.service multica-frontend.service") ;;
+  "is-active --quiet multica-backend.service"|"is-active --quiet multica-frontend.service"|"is-enabled --quiet multica-backend.service"|"is-enabled --quiet multica-frontend.service") exit 1 ;;
+  *) echo "unexpected systemctl $*" >&2; exit 9 ;;
+esac
+SH
+
+cat >"$FAKE_BIN/docker" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "docker $*" >>"$MULTICA_TEST_LOG"
+head="$MULTICA_TEST_HEAD"
+remote="$MULTICA_TEST_REMOTE_DIR"
+case "$*" in
+  compose*)
+    test "${MULTICA_RELEASE_HEAD:-}" = "$head"
+    test -n "${MULTICA_CONTAINER_UID:-}"
+    test -n "${MULTICA_CONTAINER_GID:-}"
+    ;;
+esac
+case "$*" in
+  "info") ;;
+  "load --input /tmp/multica-images-"*.tar)
+    archive="${@:3:1}"
+    test -s "$archive"
+    ;;
+  "image inspect --format {{.Architecture}} multica-selfhost-backend:$head"|"image inspect --format {{.Architecture}} multica-selfhost-web:$head") echo amd64 ;;
+  *org.opencontainers.image.revision*) echo "$head" ;;
+  "run --rm --network host --entrypoint ./multica multica-selfhost-backend:$head version") echo "multica test (commit: $head, built: test)" ;;
+  "compose --env-file $remote/.env -f $remote/docker-compose.selfhost.release.yml up -d --force-recreate backend") ;;
+  "compose --env-file $remote/.env -f $remote/docker-compose.selfhost.release.yml up -d --force-recreate frontend") ;;
+  "compose --env-file $remote/.env -f $remote/docker-compose.selfhost.release.yml ps -q backend") echo backend-container ;;
+  "compose --env-file $remote/.env -f $remote/docker-compose.selfhost.release.yml ps -q frontend") echo frontend-container ;;
+  "inspect --format {{.State.Status}} backend-container") echo running ;;
+  "inspect --format {{.State.Status}} frontend-container") echo running ;;
+  "inspect --format {{.Config.Image}}|{{.State.Status}} backend-container") echo "multica-selfhost-backend:$head|running" ;;
+  "inspect --format {{.Config.Image}}|{{.State.Status}} frontend-container") echo "multica-selfhost-web:$head|running" ;;
+  *) echo "unexpected docker $*" >&2; exit 9 ;;
+esac
+SH
+
+cat >"$FAKE_BIN/curl" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "curl $*" >>"$MULTICA_TEST_LOG"
+args="$*"
+body=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) body="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+if [[ "$args" == *"/readyz"* ]]; then
+  if [[ "$args" != *"--fail"* ]]; then
+    echo "readyz request must fail on non-2xx status" >&2
+    exit 9
+  fi
+  echo "readyz=200" >>"$MULTICA_TEST_LOG"
+  exit 0
+fi
+if [[ "$args" == *"--data {}"* ]]; then
+  printf '{"error":"email is required"}\n' >"$body"
+  printf '400'
+fi
+SH
+
+
 
 
 cat >"$FAKE_BIN/ditto" <<'SH'
@@ -293,66 +382,64 @@ fi
 ! grep -Fq 'git rebase upstream/main' "$remote_lookup_error_log"
 ! grep -Fq 'git push ' "$remote_lookup_error_log"
 
-grep -Fq 'git merge --ff-only "$REMOTE_NAME/$BRANCH"' "$SCRIPT_DIR/run_release.sh"
-! grep -Fq 'git reset --hard "$REMOTE_NAME/$BRANCH"' "$SCRIPT_DIR/run_release.sh"
 
-# Deploy from the build host; the desktop host receives the CLI and app.
-grep -Fq 'DESKTOP_HOST="${MULTICA_DESKTOP_HOST:-my-mbp}"' "$SCRIPT_DIR/run_release.sh"
-grep -Fq 'ssh -o RequestTTY=no "$REMOTE_HOST"' "$SCRIPT_DIR/run_release.sh"
-! grep -Fq 'ssh "$REMOTE_JUMP" "ssh $REMOTE_HOST' "$SCRIPT_DIR/run_release.sh"
-
-# Web compilation runs natively on this Mac, uploads only the .next artifact,
-# and leaves Linux-native dependencies and backend builds on dj.
-grep -Fq 'pnpm --filter @multica/web typecheck' "$SCRIPT_DIR/run_release.sh"
-grep -Fq 'MULTICA_WEB_TYPECHECK_ALREADY_PASSED=1' "$SCRIPT_DIR/run_release.sh"
-grep -Fq 'pnpm --filter @multica/web build' "$SCRIPT_DIR/run_release.sh"
-grep -Fq 'COPYFILE_DISABLE=1 tar --no-xattrs' "$SCRIPT_DIR/run_release.sh"
-grep -Fq 'BUILD_ID routes-manifest.json prerender-manifest.json' "$SCRIPT_DIR/run_release.sh"
-grep -Fq 'apps/web/.next.previous' "$SCRIPT_DIR/run_release.sh"
-grep -Fq 'pnpm install --frozen-lockfile' "$SCRIPT_DIR/run_release.sh"
-grep -Fq 'export PATH="$HOME/.nvm/versions/node/v24.14.0/bin:$HOME/.local/bin:$HOME/go/bin:/usr/local/go/bin:$PATH"' "$SCRIPT_DIR/run_release.sh"
-grep -Fq 'go build -ldflags' "$SCRIPT_DIR/run_release.sh"
-! grep -Fq './scripts/deploy.sh' "$SCRIPT_DIR/run_release.sh"
-
-
-# The remote build-pressure workaround is obsolete: Webpack runs natively on
-# this Mac, while dj only installs Linux dependencies and builds Go binaries.
-grep -Fq 'WEB_BUILD_MAX_OLD_SPACE_SIZE_MB="${MULTICA_WEB_BUILD_MAX_OLD_SPACE_SIZE_MB:-4096}"' "$SCRIPT_DIR/run_release.sh"
-! grep -Fq 'litellm' "$SCRIPT_DIR/run_release.sh"
-grep -Fq 'sudo systemctl stop multica-frontend multica-backend' "$SCRIPT_DIR/run_release.sh"
-grep -Fq 'sudo systemctl start multica-backend multica-frontend' "$SCRIPT_DIR/run_release.sh"
-grep -Fq 'curl --noproxy "*" --retry 10 --retry-all-errors --retry-delay 1 --max-time 20 --fail --silent --show-error "$smoke_url/"' "$SCRIPT_DIR/run_release.sh"
-! grep -Fq 'sudo swapoff -a' "$SCRIPT_DIR/run_release.sh"
-! grep -Fq 'systemd-run' "$SCRIPT_DIR/run_release.sh"
-
-# Every artifact and deployment must remain pinned to the HEAD selected after
-# synchronization; a later fix commit requires rerunning the whole workflow.
-grep -Fq 'assert_release_head' "$SCRIPT_DIR/run_release.sh"
-grep -Fq 'EXPECTED_HEAD=' "$SCRIPT_DIR/run_release.sh"
-grep -Fq 'EXPECTED_COMMIT=' "$SCRIPT_DIR/run_release.sh"
-grep -Fq 'EXPECTED_VERSION=' "$SCRIPT_DIR/run_release.sh"
-grep -Fq 'commit: $EXPECTED_COMMIT' "$SCRIPT_DIR/run_release.sh"
-grep -Fq 'codesign --verify --deep --strict' "$SCRIPT_DIR/run_release.sh"
-
-# A deploy run builds and uploads the local artifact. The fake SSH endpoint
-# records the pinned remote script without changing the test host.
-artifact_log="$TMP/local-artifact.log"
-: >"$artifact_log"
+remote_root="$TMP/dj"
+mkdir -p "$remote_root/.gitlab-vcs-cutover-abc1234-1"
+printf 'user-owned recovery metadata\n' >"$remote_root/.gitlab-vcs-cutover.state"
+printf 'user-owned snapshot\n' >"$remote_root/.gitlab-vcs-cutover-abc1234-1/database.dump"
+mkdir -p "$remote_root/data/uploads" "$remote_root/tmp"
+printf 'existing user upload\n' >"$remote_root/data/uploads/existing.txt"
+printf 'REMOTE_API_URL=http://127.0.0.1:8080\nPORT=8080\nFRONTEND_PORT=3000\n' >"$remote_root/.env"
+cp "$SOURCE_REPO/docker-compose.selfhost.release.yml" "$remote_root/"
+integration_log="$TMP/container-deploy.log"
+: >"$integration_log"
 PATH="$FAKE_BIN:$PATH" \
 HOME="$HOME_DIR" \
 MULTICA_REPO="$REPO" \
-MULTICA_TEST_LOG="$artifact_log" \
-MULTICA_UPSTREAM_SYNC_STRATEGY=merge \
+MULTICA_REMOTE_DIR="$remote_root" \
+MULTICA_TEST_REMOTE_DIR="$remote_root" \
+MULTICA_TEST_HEAD=abc1234deadbeef \
+MULTICA_TEST_LOG="$integration_log" \
+MULTICA_TEST_EXEC_SSH=1 \
+MULTICA_UPSTREAM_SYNC_STRATEGY=auto \
+MULTICA_TEST_UPSTREAM_INTEGRATED=1 \
 MULTICA_SKIP_CLI_INSTALL=1 \
 MULTICA_SKIP_PACKAGE=1 \
 MULTICA_SKIP_INSTALL=1 \
 "$SCRIPT_DIR/run_release.sh" >/dev/null
-grep -Fq 'pnpm --filter @multica/web typecheck' "$artifact_log"
-grep -Fq 'pnpm --filter @multica/web build' "$artifact_log"
-grep -Fq 'tar --no-xattrs -C' "$artifact_log"
-grep -Fq 'scp -o RequestTTY=no' "$artifact_log"
-grep -Fq 'dj:/tmp/multica-web-abc1234.tar.gz' "$artifact_log"
-grep -Fq 'EXPECTED_HEAD=abc1234deadbeef' "$artifact_log"
-grep -Fq 'REMOTE_ARTIFACT=/tmp/multica-web-abc1234.tar.gz' "$artifact_log"
-grep -Fq 'EXPECTED_BINARY_VERSION=v0.0.0-test' "$artifact_log"
-grep -Fq 'VERSION="$EXPECTED_BINARY_VERSION"' "$artifact_log"
+grep -Fq 'build_images abc1234deadbeef' "$integration_log"
+grep -Fq 'docker load --input /tmp/multica-images-' "$integration_log"
+grep -Fq 'docker image inspect --format {{.Architecture}} multica-selfhost-backend:abc1234deadbeef' "$integration_log"
+grep -Fq 'docker image inspect --format {{.Architecture}} multica-selfhost-web:abc1234deadbeef' "$integration_log"
+grep -Fq 'docker image inspect --format {{index .Config.Labels "org.opencontainers.image.revision"}} multica-selfhost-backend:abc1234deadbeef' "$integration_log"
+grep -Fq 'docker image inspect --format {{index .Config.Labels "org.opencontainers.image.revision"}} multica-selfhost-web:abc1234deadbeef' "$integration_log"
+grep -Fq 'docker run --rm --network host --entrypoint ./multica' "$integration_log"
+grep -Fq 'docker compose --env-file' "$integration_log"
+grep -Fq 'systemctl disable --now multica-backend.service multica-frontend.service' "$integration_log"
+grep -Fq 'curl --noproxy * --max-time 5' "$integration_log"
+grep -Fq 'http://127.0.0.1:3000/' "$integration_log"
+grep -Fq 'https://multica.zxyh.club/auth/send-code' "$integration_log"
+grep -Fq 'http://127.0.0.1:8080/readyz' "$integration_log"
+grep -Fq 'readyz=200' "$integration_log"
+test "$(grep -Fc "docker compose --env-file $remote_root/.env -f $remote_root/docker-compose.selfhost.release.yml up -d --force-recreate backend" "$integration_log")" -eq 1
+test "$(grep -Fc "docker compose --env-file $remote_root/.env -f $remote_root/docker-compose.selfhost.release.yml up -d --force-recreate frontend" "$integration_log")" -eq 1
+disable_line="$(grep -n '^systemctl disable --now multica-backend.service multica-frontend.service' "$integration_log" | cut -d: -f1)"
+backend_line="$(grep -n 'docker compose .* up -d --force-recreate backend' "$integration_log" | cut -d: -f1)"
+frontend_line="$(grep -n 'docker compose .* up -d --force-recreate frontend' "$integration_log" | cut -d: -f1)"
+test "$disable_line" -lt "$backend_line"
+test "$backend_line" -lt "$frontend_line"
+load_line="$(grep -n 'docker load --input /tmp/multica-images-' "$integration_log" | cut -d: -f1)"
+version_line="$(grep -n 'docker run --rm --network host --entrypoint ./multica' "$integration_log" | cut -d: -f1)"
+backend_probe_line="$(grep -Fn 'curl --noproxy * --max-time 5' "$integration_log" | cut -d: -f1)"
+readyz_line="$(grep -n 'http://127.0.0.1:8080/readyz' "$integration_log" | cut -d: -f1)"
+test "$load_line" -lt "$disable_line"
+test "$version_line" -lt "$disable_line"
+test "$backend_line" -lt "$backend_probe_line"
+test "$backend_probe_line" -lt "$frontend_line"
+test "$backend_probe_line" -lt "$readyz_line"
+test "$readyz_line" -lt "$frontend_line"
+test "$(cat "$remote_root/.gitlab-vcs-cutover.state")" = "user-owned recovery metadata"
+test "$(cat "$remote_root/.gitlab-vcs-cutover-abc1234-1/database.dump")" = "user-owned snapshot"
+test "$(cat "$remote_root/data/uploads/existing.txt")" = "existing user upload"
+grep -Fxq 'REMOTE_API_URL=http://127.0.0.1:8080' "$remote_root/.env"
+! grep -Fq 'MULTICA_RELEASE_HEAD=' "$remote_root/.env"

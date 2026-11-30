@@ -10,12 +10,10 @@ Use this skill for the recurring self-hosted Multica release path:
 1. Commit only task-related changes on the current branch.
 2. Inspect the branch lifecycle and published state, then choose merge, rebase, or no-op for `upstream/main`.
 3. Push normally after merge/no-op; use `--force-with-lease` only when rebasing an already-published branch.
-4. Build the CLI on my-mini, install it locally and on my-mbp.
-5. Typecheck and build the web app natively on my-mini; package only `apps/web/.next`.
-6. Deploy to `dj:~/apps/multica`, retaining the migration and rollback safeguards.
-7. Run `./scripts/package.sh` on my-mini.
-8. Transfer and install the generated app on my-mbp.
-9. Verify the pinned commit, both CLIs, the desktop app, and remote services.
+4. Build and install the CLI on my-mini and my-mbp.
+5. Build the pinned commit's Linux/amd64 backend and web images, then deploy them to dj with Docker Compose.
+6. Run `./scripts/package.sh` on my-mini and install the desktop app on my-mbp.
+7. Verify the pinned commit, both CLIs, desktop app, containers, and HTTP endpoints.
 
 ## Choose Merge or Rebase
 
@@ -39,8 +37,8 @@ Use this decision order:
 
 The script's `auto` mode uses published state as a conservative mechanical proxy: published branch -> merge; unpublished branch -> rebase. For a known long-lived branch, explicitly set `MULTICA_UPSTREAM_SYNC_STRATEGY=merge` rather than relying only on the proxy.
 
-Run releases from `my-mini:/data/workspace/multica`. `my-mbp` receives the CLI and desktop app. `dj` hosts the backend and frontend; verify SSH connectivity before deployment. Loop sync runs independently on my-mini.
-Use a login shell on my-mini so `/opt/homebrew/bin/bash` (Bash 5), Go, Node, and pnpm are on `PATH`. The macOS system Bash 3 cannot parse the release script.
+Run releases from `my-mini:/data/workspace/multica`. `my-mbp` receives the CLI and desktop app. `dj` runs the backend and frontend containers using its existing database, `.env`, upload directory, and reverse-proxy ports. Loop sync runs independently on my-mini.
+Use a login shell on my-mini so `/opt/homebrew/bin/bash` (Bash 5), Go, Node, pnpm, and Docker are on `PATH`. The macOS system Bash 3 cannot parse the release script.
 
 ## Loop Sync on my-mini
 
@@ -67,14 +65,13 @@ If the service is not registered, create the user-level Super declaration with t
 
 ## Important Judgement
 
-- Treat remote `apps/web/next-env.d.ts` changes as Next build noise unless the user explicitly asks to track generated type path changes.
 - Treat `package.json` `pnpm.onlyBuiltDependencies` additions as valuable when `pnpm install` or packaging needs native/postinstall dependencies such as `sharp`, `electron-winstaller`, `protobufjs`, `msw`, `core-js`, `unicode-animations`, or `unrs-resolver`.
 - Do not use `git add .`. Stage only the files that belong to the requested release.
 - If the remote working tree has a valuable change, copy it back locally, commit it on the current branch, apply the chosen upstream synchronization strategy, push, then update the remote checkout.
 - If the remote working tree has only generated noise, leave it uncommitted or restore it only when it blocks a Git operation.
 - If a rebase intentionally rewrites published history, the deployment checkout may no longer fast-forward. The script must stop rather than reset automatically; inspect the remote commits and only perform a manual reset after separately confirming the rewrite and target SHA.
 - Never use a force push after merge. Never use plain `--force`; a published rebase requires `--force-with-lease`.
-- Pin one final `HEAD` after synchronization. Build the CLI, update the deployment checkout, package the desktop app, and verify all artifacts against that commit. If conflict repair or any other fix creates a later commit, restart the full workflow from CLI build; never mix artifacts from different commits.
+- Pin one final `HEAD` after synchronization. Build the CLI, both container images, package the desktop app, and verify every artifact against that commit. If conflict repair or any other fix creates a later commit, restart the full workflow from CLI build; never mix artifacts from different commits.
 - On `my-mbp`, ad-hoc sign the uploaded CLI before replacing `~/.local/bin/multica`, then verify its signature and version.
 
 ## Native OMP Merge Policy (2026-08-11)
@@ -91,20 +88,15 @@ The native OMP merge was integrated in `4b009c11b8c4b707e4d7e2cd898e53a3b2d09255
 
 When resolving future `upstream/main` conflicts, retain these native semantics even if upstream changes the Pi-compatible adapter. A post-merge repair creates a new final HEAD, so rebuild every release artifact from that commit.
 
-## Local Web Artifact Deployment
+## Container Image Deployment
 
-Build the web app natively on my-mini. Keep Linux-native dependencies and Go binaries on the self-host.
+`run_release.sh` calls `.agents/skills/multica-selfhost-release/scripts/build_images.sh <full-commit-sha> <output-tar>` on my-mini. The builder produces and saves `multica-selfhost-backend:<full-sha>` and `multica-selfhost-web:<full-sha>` for `linux/amd64`; the release script transfers the archive and pins Compose to the same full SHA. Do not build or upload a Darwin-native web bundle, copy local dependencies, or package `.env` or credentials into either image.
 
-- Run `pnpm --filter @multica/web typecheck`, then build with `MULTICA_WEB_TYPECHECK_ALREADY_PASSED=1`.
-- Restore generated `apps/web/next-env.d.ts` immediately after the build so the pinned release version never gains a false `-dirty` suffix.
-- Package only `apps/web/.next` with `COPYFILE_DISABLE=1`; never upload local `node_modules` or a Darwin-native standalone bundle.
-- Require non-empty `BUILD_ID`, `routes-manifest.json`, and `prerender-manifest.json` before upload and after extraction.
-- Keep `pnpm install --frozen-lockfile` on `dj`; the running Next service needs Linux/x86_64 native dependencies from the remote `node_modules`.
-- Build backend, CLI, and migration binaries on `dj` so they target Linux/x86_64.
-- Stage web and Go artifacts before stopping services. During the short release window, run migrations, preserve the previous `.next` and binaries, replace them, restart both services, and roll back artifacts if any later step fails.
-- Bind the archive name and every verification to the pinned final commit. A later commit requires rebuilding all artifacts.
+The release-only Compose file is `docker-compose.selfhost.release.yml`. It uses host networking so the backend can reach dj's existing PostgreSQL on `127.0.0.1:5432` and the frontend can use the existing `REMOTE_API_URL=http://127.0.0.1:8080`. The containers use the existing `~/apps/multica/.env`, backend/frontend ports `8080`/`3000`, and `~/apps/multica/data/uploads` mounted at `/app/data/uploads`. The backend runs as the SSH user's numeric UID/GID to preserve host upload ownership; the web container keeps its image-defined non-root user.
 
-Do not substitute Bun or a `linux/amd64` Docker build on this Apple Silicon host. Bun does not replace Next/Webpack, and QEMU makes this CPU-heavy build slower. The checked-in `Dockerfile.web` remains for image deployments, not this systemd self-host path.
+On first deployment, the script disables and stops `multica-backend.service` and `multica-frontend.service`, enables Docker, then starts the backend and frontend with `restart: unless-stopped`. The backend image entrypoint runs the normal schema migration once before serving. A failed migration or health check fails the release and leaves the old systemd services disabled; there is no database backup or automatic rollback. Previous commit-tagged images are not pruned.
+
+Verify both image architectures and OCI revision labels, the backend binary's reported full commit, the running containers' exact image tags, backend `/readyz` schema readiness and email-validation response, the local frontend endpoint, and the public frontend/API path. Host networking and the bind-mounted uploads keep the existing database, reverse proxy, and files in place.
 
 ## Standard Workflow
 
@@ -150,22 +142,13 @@ git push origin "$branch"                         # unpublished branch
 git push --force-with-lease origin "$branch"      # published branch, rewrite explicitly intended
 ```
 
-Build the CLI on my-mini and install it locally and on my-mbp using `run_release.sh`. The script signs the uploaded binary and verifies the commit on both hosts.
+Build the CLI on my-mini and install it locally and on my-mbp using `run_release.sh`. The script signs the uploaded CLI and verifies the commit on both hosts.
 
-Deploy to `dj` with `run_release.sh`. The remote CLI preflight is read-only and must run against the existing schema before service stop, backup, or any application DDL. `status` remains strict and is called only after successful `migrate up`. A no-op report is accepted only for `complete` or `not_initialized`; a contradictory unfinished maintenance state fails closed. The script builds `gitlab-vcs-migrate` from the pinned remote checkout and preserves the existing recovery and maintenance-gate workflow.
+`run_release.sh` updates the dj checkout by fast-forward only, verifies it matches the pinned `HEAD`, calls the shared `build_images.sh` with that full SHA and a local temporary archive path, and transfers the resulting Linux/amd64 backend and web images. The remote script loads the archive, checks both architectures and the backend version, then deploys with `docker-compose.selfhost.release.yml` and `MULTICA_RELEASE_HEAD=<full SHA>`. The SHA is supplied only to each Compose invocation; it is not written to `.env` or another persistent configuration file.
 
-### Legacy GitLab Cutover During Release
+The release Compose file reuses dj's existing `.env`, local PostgreSQL, `8080`/`3000` ports, reverse proxy, and `data/uploads` directory. Both containers use host networking so PostgreSQL's loopback listener and the frontend's `REMOTE_API_URL=http://127.0.0.1:8080` remain reachable. The backend runs with the remote user's UID/GID so new uploads remain writable by that user.
 
-When preflight finds legacy GitLab data, the script stops both services, saves the old app artifacts, writes a mode-600 PostgreSQL custom backup from the remote checkout's own `.env`, pins the recovery tool and lower time bound, and durably records the preparing phase before running `migrate up`. No application DDL is run before the read-only preflight and database backup. Only after successful `migrate up` may the script call strict `status`; then it begins the maintenance-gated import. Credentials are never printed or passed as command-line arguments. A missing/unreadable environment, backup, tool, or status fails closed; a failed schema migration leaves the old services stopped.
-The remote helper parses the workspace `DATABASE_URL` into a private libpq service file and separate mode-600 password file, uses that service for `psql`/`pg_dump`, and removes both temporary files on exit. The URL and password are not passed as command-line arguments.
-
-The gated sequence is `begin` → `migrate` → install/start the new app while maintenance remains enabled → `switch-hooks` → `replay --since <saved UTC time>` → `verify-hooks --since <same time>` → `finalize`. Only verified Hooks, real persisted/reconciled receipts, and a confirmed `complete`/`maintenance_mode=false` status permit normal writes. The release captures status-reported 503 delivery IDs in the pinned recovery directory without payloads. GitLab 13.12.15 does not provide the project Hook test-trigger or event-delivery history APIs; the release neither fabricates events nor claims an API-backed inventory of failed deliveries. After Finalize or restore, reconcile listed 503 IDs using version-supported evidence and redeliver; explicitly mark any unenumerable/unrecoverable attempts as unverified. Never claim complete receipt recovery when source-side history is unavailable.
-
-Manual Hook configuration or missing real deliveries leaves the new app running behind the maintenance gate and exits as pending; configure each Hook to the exact workspace-specific URL emitted by the tool, then rerun from the same pinned `HEAD`. GitLab 13.12.15 requires genuine project activity for the required MR, pipeline, job, and note receipts; prepare operators and safe event actions before the window, then perform genuine activity in every affected project after Hook switch while the endpoint remains gated. These operations are not automated by the release script. The release neither fabricates events nor claims an API-backed inventory of failed deliveries: 13.12.15 lacks project Hook test-trigger and event-delivery history APIs, so only source evidence available for that version can establish which 503 deliveries to redeliver; otherwise their history is unverified and cannot be silently ignored. If the events or delivery evidence cannot be obtained, expect prolonged downtime: keep the release gated/restore safely and report the gap rather than skip verification or claim completeness. Do not advance the branch during an incomplete cutover. On other pre-finalization failures, the script calls `restore`; it restores old artifacts and starts only the pre-release services if the CLI confirms `phase=restored` (including Hook and database snapshot restoration). Otherwise it leaves writers stopped/maintenance-gated and prints recovery instructions and known delivery IDs. After old-service restoration, inspect available GitLab delivery evidence, redeliver the listed 503 deliveries, and explicitly acknowledge unrecoverable IDs. After `finalize`, it never rolls back old binaries or a database backup; investigate forward.
-
-For a shutdown where the operator explicitly confirms the deployment is unused and accepts that maintenance-window deliveries are not individually verified, set `MULTICA_GITLAB_CONFIGURATION_ONLY=1` for that release. The script verifies each Hook URL and enabled events, and reconciles any receipts actually recorded, without requiring operators to generate events. Report that delivery completeness was not verified. GitLab 13.12 backs off after 503 responses; do not assume it automatically redelivers them.
-
-If the workspace `.env` defines `REDIS_URL`, the script runs a read-only probe using `to_regclass` and checks only legacy tables that exist, so finalized deployments with all old tables absent can continue normally. An empty full legacy schema permits the ordinary release path; a partial schema or indeterminate query fails closed for inspection. If legacy GitLab rows exist, release stops before service/migration/Hook changes: `REDIS_URL` enables WeCom RelayOutbound's bounded **in-process** queue, and this binary has no per-replica ingress-quiesce/drain acknowledgement. Neither `systemctl stop` nor inspecting Redis queues proves that the in-process queue drained. There is no supported manual command to unblock this release; first deploy a compatible relay with a verifiable per-replica drain acknowledgement and update release validation to verify every replica. Do not attempt this cutover with the old relay. Deployments with no legacy rows retain the ordinary release path; the currently inspected `dj` environment has no `REDIS_URL`.
+The first deployment disables and stops the former systemd application services. Docker is enabled at boot and Compose containers use `restart: unless-stopped`. Starting the backend invokes its normal schema migration through the image entrypoint before the server begins listening; the script waits for the backend HTTP validation response before starting the frontend. No database or application backup is made, no GitLab cutover is run, and failures are reported without automatic database restore or rollback. Do not report a release complete unless the pinned remote commit, image identities, both containers, and direct/public HTTP checks all match.
 
 Package on my-mini and install the app on my-mbp with `run_release.sh`. The target must have `~/.multica/desktop.json`; its runtime configuration is not embedded in the app.
 
@@ -181,21 +164,17 @@ For the routine case where the local worktree is already clean and all changes a
 
 Useful environment overrides:
 
-```bash
 MULTICA_REPO=/data/workspace/multica
 MULTICA_UPSTREAM_SYNC_STRATEGY=auto  # auto | merge | rebase
 MULTICA_UPSTREAM_PIN="<full 40- or 64-character commit SHA>" # optional; freeze reviewed upstream baseline
-MULTICA_GITLAB_CONFIGURATION_ONLY=1 # only with explicit operator confirmation of unused deployment
 MULTICA_DESKTOP_HOST=my-mbp       # CLI and desktop app installation host
 MULTICA_REMOTE_HOST=dj            # deployment host
 MULTICA_REMOTE_DIR=/home/ubuntu/apps/multica
 MULTICA_REMOTE_NAME=wingeddragon
-MULTICA_WEB_BUILD_MAX_OLD_SPACE_SIZE_MB=4096
 MULTICA_SKIP_DEPLOY=1
 MULTICA_SKIP_PACKAGE=1
 MULTICA_SKIP_INSTALL=1
 MULTICA_SKIP_CLI_INSTALL=1
-```
 For a release based on a reviewed upstream commit already merged into current `HEAD`, set `MULTICA_UPSTREAM_PIN` to its full 40-character SHA-1 or 64-character SHA-256 commit ID. The script requires it to resolve exactly to a commit and be an ancestor of `HEAD`; pin mode skips `upstream/main` fetch/update and does not merge or rebase. It still checks and fetches `origin/<branch>`, rejects origin-ahead commits, and pushes normally. It then pins the unchanged final `HEAD` for build artifacts and deployment. The pin does not claim to include later upstream changes. Omit it to retain the default fetch/merge/rebase behavior.
 
 The script intentionally exits on a dirty local worktree, an invalid strategy, an indeterminate origin lookup, an origin branch with commits missing locally, or a non-fast-forward deployment checkout. Commit, integrate, or inspect deliberately first, then rerun it.

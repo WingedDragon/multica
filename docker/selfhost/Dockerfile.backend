@@ -1,0 +1,20 @@
+FROM alpine:3.21
+
+ARG COMMIT
+LABEL org.opencontainers.image.title="Multica self-host backend" \
+      org.opencontainers.image.version="${COMMIT}" \
+      org.opencontainers.image.revision="${COMMIT}"
+
+RUN apk add --no-cache ca-certificates tzdata
+
+WORKDIR /app
+COPY server ./server
+COPY multica ./multica
+COPY migrate ./migrate
+COPY migrations/ ./migrations/
+COPY entrypoint.sh ./entrypoint.sh
+COPY LICENSE NOTICE ./
+RUN chmod 0755 ./server ./migrate ./multica ./entrypoint.sh
+
+EXPOSE 8080
+ENTRYPOINT ["./entrypoint.sh"]

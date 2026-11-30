@@ -8,10 +8,10 @@ import (
 	"time"
 )
 
-// TestTaskUsageHourlyRollupConservesLegacyHourTotals upgrades a pre-735 hour
+// TestTaskUsageHourlyRollupConservesLegacyHourTotals upgrades a pre-squad hour
 // whose single hourly row combines standalone and squad usage, re-dirties one
 // run's usage, and recomputes: the rollup must still total the raw usage and
-// split it per squad, whichever side was touched.
+// split it per squad, regardless of which side was touched.
 func TestTaskUsageHourlyRollupConservesLegacyHourTotals(t *testing.T) {
 	const (
 		squadA = "00000000-0000-0000-0000-00000000000a"
@@ -34,7 +34,7 @@ func TestTaskUsageHourlyRollupConservesLegacyHourTotals(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 			defer cancel()
-			pool, schema := newPre735TaskUsageSchema(ctx, t)
+			pool, schema := newPreSquadTaskUsageSchema(ctx, t)
 
 			const (
 				wsID    = "00000000-0000-0000-0000-000000000001"
@@ -48,7 +48,7 @@ func TestTaskUsageHourlyRollupConservesLegacyHourTotals(t *testing.T) {
 				}
 			}
 
-			// Pre-735 state: every run's usage sits in one hourly row without
+			// Pre-squad state: every run's usage sits in one hourly row without
 			// a squad dimension.
 			exec(`INSERT INTO agent (id, workspace_id) VALUES ($1, $2)`, agentID, wsID)
 			var rawTotal int64
@@ -78,14 +78,14 @@ func TestTaskUsageHourlyRollupConservesLegacyHourTotals(t *testing.T) {
 			if err := runMigrations(ctx, pool, runOptions{
 				Direction: "up",
 				Files: realMigrationFiles(t, []string{
-					"735_task_usage_hourly_squad_col",
-					"736_task_usage_hourly_squad_uq_idx",
-					"737_task_usage_hourly_dirty_squad_uq_idx",
-					"738_task_usage_hourly_workspace_squad_idx",
-					"739_task_usage_hourly_squad_pipeline",
-					"740_task_usage_hourly_drop_legacy_key",
-					"741_task_usage_hourly_dirty_drop_legacy_key",
-					"742_task_usage_hourly_squad_rollback_merge",
+					"769_task_usage_hourly_squad_col",
+					"770_task_usage_hourly_squad_uq_idx",
+					"771_task_usage_hourly_dirty_squad_uq_idx",
+					"772_task_usage_hourly_workspace_squad_idx",
+					"773_task_usage_hourly_squad_pipeline",
+					"774_task_usage_hourly_drop_legacy_key",
+					"775_task_usage_hourly_dirty_drop_legacy_key",
+					"776_task_usage_hourly_squad_rollback_merge",
 					"755_task_usage_hourly_rollup_hour_key",
 				}, "up"),
 				SchemaMigrationsTable: schema + ".schema_migrations",

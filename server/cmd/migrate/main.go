@@ -152,6 +152,12 @@ var concurrentIndexCleanups = map[string]string{
 	"772_task_usage_hourly_workspace_squad_idx":                 "idx_task_usage_hourly_workspace_squad_time",
 	"783_app_tool_call_quota_period_scope_idx":                  "uq_app_tool_call_quota_period_scope",
 	"785_app_tool_call_workspace_metered_idx":                   "idx_app_tool_call_workspace_metered",
+	"758_verification_code_lockout_email_idx":                   "uq_verification_code_lockout_email",
+	"753_agent_task_queue_doc_idx":                              "idx_agent_task_queue_doc",
+	"749_app_tool_call_quota_period_scope_idx":                  "uq_app_tool_call_quota_period_scope",
+	"751_app_tool_call_workspace_metered_idx":                   "idx_app_tool_call_workspace_metered",
+	"744_issue_blocker_unique":                                  "issue_blocker_unique",
+	"745_issue_blocker_reverse":                                 "issue_blocker_reverse",
 	"733_comment_idempotency_receipt_key":                       "uq_comment_idempotency_receipt_key",
 	"734_comment_idempotency_receipt_created":                   "idx_comment_idempotency_receipt_created",
 	"729_remote_app_connection_workspace_idx":                   "uq_remote_app_connection_owner_ws",
@@ -897,6 +903,84 @@ type runOptions struct {
 	Conditions map[string]migrationCondition
 }
 
+const taskUsageHourlyRollupHourKeyVersion = "755_task_usage_hourly_rollup_hour_key"
+
+var taskUsageHourlySquadMigrationVersions = [...]string{
+	"769_task_usage_hourly_squad_col",
+	"770_task_usage_hourly_squad_uq_idx",
+	"771_task_usage_hourly_dirty_squad_uq_idx",
+	"772_task_usage_hourly_workspace_squad_idx",
+	"773_task_usage_hourly_squad_pipeline",
+	"774_task_usage_hourly_drop_legacy_key",
+	"775_task_usage_hourly_dirty_drop_legacy_key",
+	"776_task_usage_hourly_squad_rollback_merge",
+}
+
+func taskUsageHourlySquadMigrationIndex(version string) int {
+	for i, candidate := range taskUsageHourlySquadMigrationVersions {
+		if version == candidate {
+			return i
+		}
+	}
+	return -1
+}
+
+// orderTaskUsageHourlyMigrations keeps the schema dependency between the
+// self-host squad migrations (769–776) and upstream rollup correction 755.
+// Migration 755 reads the squad columns installed by 769 and the pipeline
+// installed by 773. Up applies 769–776 before 755; down reverses that order.
+func orderTaskUsageHourlyMigrations(direction string, files []string) ([]string, error) {
+	if direction != "up" && direction != "down" {
+		return nil, fmt.Errorf("invalid migration direction %q", direction)
+	}
+
+	var squadFiles [len(taskUsageHourlySquadMigrationVersions)]string
+	foundSquadFiles := 0
+	foundRollupFile := false
+	for _, file := range files {
+		version := migrations.ExtractVersion(file)
+		if version == taskUsageHourlyRollupHourKeyVersion {
+			foundRollupFile = true
+		}
+		if index := taskUsageHourlySquadMigrationIndex(version); index >= 0 {
+			if squadFiles[index] != "" {
+				return nil, fmt.Errorf("duplicate task usage squad migration %q", version)
+			}
+			squadFiles[index] = file
+			foundSquadFiles++
+		}
+	}
+	if !foundRollupFile || foundSquadFiles == 0 {
+		return files, nil
+	}
+	if foundSquadFiles != len(squadFiles) {
+		return nil, fmt.Errorf("cannot order %s with only %d of %d task usage squad migrations",
+			taskUsageHourlyRollupHourKeyVersion, foundSquadFiles, len(squadFiles))
+	}
+
+	ordered := make([]string, 0, len(files))
+	for _, file := range files {
+		version := migrations.ExtractVersion(file)
+		if taskUsageHourlySquadMigrationIndex(version) >= 0 {
+			continue
+		}
+		if version == taskUsageHourlyRollupHourKeyVersion {
+			if direction == "up" {
+				ordered = append(ordered, squadFiles[:]...)
+			}
+			ordered = append(ordered, file)
+			if direction == "down" {
+				for i := len(squadFiles) - 1; i >= 0; i-- {
+					ordered = append(ordered, squadFiles[i])
+				}
+			}
+			continue
+		}
+		ordered = append(ordered, file)
+	}
+	return ordered, nil
+}
+
 func main() {
 	logger.Init()
 
@@ -933,6 +1017,11 @@ func main() {
 	files, err := migrations.Files(direction)
 	if err != nil {
 		slog.Error("failed to find migration files", "error", err)
+		os.Exit(1)
+	}
+	files, err = orderTaskUsageHourlyMigrations(direction, files)
+	if err != nil {
+		slog.Error("failed to order migrations", "error", err)
 		os.Exit(1)
 	}
 

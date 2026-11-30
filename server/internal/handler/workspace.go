@@ -1384,7 +1384,7 @@ func deleteWorkspaceGitLabData(ctx context.Context, tx pgx.Tx, workspaceID pgtyp
 // and agent in it, so only a human may do it.
 func (h *Handler) DeleteWorkspace(w http.ResponseWriter, r *http.Request) {
 	if isMachineCredentialActor(r) {
-		writeError(w, http.StatusForbidden, "this endpoint is only available to human actors")
+		writeError(w, http.StatusForbidden, humanActorOnlyMessage)
 		return
 	}
 	workspaceID := workspaceIDFromURL(r, "id")

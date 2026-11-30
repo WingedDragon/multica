@@ -68,6 +68,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"dingtalk_group_presence":                      workspaceDelete,
 	"dingtalk_bot_identity":                        workspaceDelete,
 	"dingtalk_group_route":                         workspaceDelete,
+	"data_encryption_key":                         workspaceDeleteKeep, // Global data keys, not workspace-owned.
 	"doc":                                          workspaceDelete,
 	"doc_collab_state":                             workspaceDelete,
 	"doc_comment":                                  workspaceDelete,
@@ -187,6 +188,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"vcs_gitlab_project":                           workspaceDelete,
 	"vcs_pull_request":                             workspaceDelete,
 	"verification_code":                            workspaceDeleteKeep,
+	"verification_code_lockout":                   workspaceDeleteKeep,
 	"webhook_delivery":                             workspaceDelete,
 	"wecom_install_session":                        workspaceDelete,
 	"weixin_login_session":                         workspaceDelete,

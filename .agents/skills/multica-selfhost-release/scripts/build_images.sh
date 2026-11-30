@@ -9,8 +9,8 @@ fail() {
   exit 1
 }
 
-if [[ $# -ne 2 ]]; then
-  printf 'Usage: %s <full-commit-sha> <output-tar-path>\n' "$0" >&2
+if [[ $# -ne 1 ]]; then
+  printf 'Usage: %s <full-commit-sha>\n' "$0" >&2
   exit 2
 fi
 
@@ -50,37 +50,16 @@ done
 docker buildx version >/dev/null 2>&1 || fail 'Docker Buildx is required'
 docker info >/dev/null 2>&1 || fail 'Docker daemon is unavailable'
 
-output_arg=$2
-[[ -n "$output_arg" ]] || fail 'output tar path must not be empty'
-if [[ "$output_arg" = /* ]]; then
-  output_candidate=$output_arg
-else
-  output_candidate="$PWD/$output_arg"
-fi
-output_dir_arg=$(dirname -- "$output_candidate")
-mkdir -p "$output_dir_arg"
-output_dir=$(cd -- "$output_dir_arg" && pwd -P)
-output_path="$output_dir/$(basename -- "$output_candidate")"
-case "$output_path" in
-  "$repo_root"|"$repo_root"/*) fail 'output tar must be outside the repository checkout' ;;
-esac
-if [[ -d "$output_path" ]]; then
-  fail "output tar path is a directory: $output_path"
-fi
 
 work_dir=$(mktemp -d "${TMPDIR:-/tmp}/multica-selfhost-images.XXXXXX")
 next_env_source="$repo_root/apps/web/next-env.d.ts"
 next_env_backup="$work_dir/next-env.d.ts"
-archive_tmp=''
 cleanup() {
   status=$?
   trap - EXIT
   if [[ -f "$next_env_backup" ]] && ! cp -p "$next_env_backup" "$next_env_source"; then
     printf 'build_images.sh: failed to restore apps/web/next-env.d.ts\n' >&2
     status=1
-  fi
-  if [[ -n "$archive_tmp" && -e "$archive_tmp" ]]; then
-    rm -f "$archive_tmp" || status=1
   fi
   rm -rf "$work_dir" || status=1
   exit "$status"
@@ -220,9 +199,5 @@ fi
 if [[ -n $(git -C "$repo_root" ls-files --others --exclude-standard) ]]; then
   fail 'image build created untracked files in the checkout'
 fi
+printf 'Built and verified linux/amd64 images for %s on the local Docker daemon\n' "$resolved_commit"
 
-archive_tmp=$(mktemp "$output_dir/.$(basename -- "$output_path").tmp.XXXXXX")
-docker save --output "$archive_tmp" "$backend_image" "$web_image"
-mv -f "$archive_tmp" "$output_path"
-archive_tmp=''
-printf 'Saved linux/amd64 images for %s to %s\n' "$resolved_commit" "$output_path"

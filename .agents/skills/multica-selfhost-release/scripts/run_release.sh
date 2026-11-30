@@ -20,8 +20,6 @@ EXPECTED_BINARY_VERSION=""
 
 CLI_BIN="$REPO/server/bin/multica"
 IMAGE_BUILDER="$REPO/.agents/skills/multica-selfhost-release/scripts/build_images.sh"
-IMAGE_ARTIFACT_DIR=""
-IMAGE_ARTIFACT=""
 assert_release_head() {
   local actual
   actual="$(git rev-parse HEAD)"
@@ -44,26 +42,14 @@ build_cli() {
   )
 }
 
-build_image_artifact() {
+build_release_images() {
   echo "==> Build Linux/amd64 self-host images"
   assert_release_head
   if [ ! -f "$IMAGE_BUILDER" ]; then
     echo "Missing shared image builder: $IMAGE_BUILDER" >&2
     exit 3
   fi
-  IMAGE_ARTIFACT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/multica-images-$EXPECTED_COMMIT.XXXXXX")"
-  IMAGE_ARTIFACT="$IMAGE_ARTIFACT_DIR/multica-images-$EXPECTED_COMMIT.tar"
-  bash "$IMAGE_BUILDER" "$EXPECTED_HEAD" "$IMAGE_ARTIFACT"
-  if [ ! -s "$IMAGE_ARTIFACT" ]; then
-    echo "Image builder did not produce a non-empty archive: $IMAGE_ARTIFACT" >&2
-    exit 3
-  fi
-}
-
-cleanup_image_artifact() {
-  if [ -n "$IMAGE_ARTIFACT_DIR" ]; then
-    rm -rf "$IMAGE_ARTIFACT_DIR"
-  fi
+  bash "$IMAGE_BUILDER" "$EXPECTED_HEAD"
 }
 
 install_local_cli() {
@@ -220,14 +206,60 @@ fi
 
 if [ "$SKIP_DEPLOY" != "1" ]; then
   assert_release_head
-  trap cleanup_image_artifact EXIT
-  build_image_artifact
+  build_release_images
 fi
 
 if [ "$SKIP_DEPLOY" != "1" ]; then
-  echo "==> Remote deploy: direct ssh $REMOTE_HOST:$REMOTE_DIR"
-  remote_image_archive="/tmp/multica-images-$EXPECTED_COMMIT-$$.tar"
-  scp -o RequestTTY=no "$IMAGE_ARTIFACT" "$REMOTE_HOST:$remote_image_archive"
+  echo "==> Publish registry images from $DESKTOP_HOST, then deploy to $REMOTE_HOST:$REMOTE_DIR"
+  desktop_script="$(cat <<'DESKTOP_SCRIPT'
+set -euo pipefail
+
+: "${EXPECTED_HEAD:?}"
+
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+wrapper_dir="$(mktemp -d "${TMPDIR:-/tmp}/multica-docker-ssh.XXXXXX")"
+cleanup_docker_ssh_wrapper() {
+  rm -rf -- "$wrapper_dir"
+}
+trap cleanup_docker_ssh_wrapper EXIT
+
+cat >"$wrapper_dir/ssh" <<'SSH_WRAPPER'
+#!/usr/bin/env bash
+set -euo pipefail
+
+ssh_args=("$@")
+rewritten=0
+for ((index = 0; index < ${#ssh_args[@]}; index++)); do
+  if [[ "${ssh_args[index]}" == "docker system dial-stdio" ]]; then
+    ssh_args[index]="/usr/local/bin/docker system dial-stdio"
+    rewritten=1
+    break
+  fi
+done
+if [ "$rewritten" != "1" ]; then
+  echo "Docker SSH transport command did not contain docker system dial-stdio." >&2
+  exit 3
+fi
+exec /usr/bin/ssh "${ssh_args[@]}"
+SSH_WRAPPER
+chmod 0700 "$wrapper_dir/ssh"
+
+export PATH="$wrapper_dir:$PATH"
+unset DOCKER_CONTEXT
+export DOCKER_HOST="ssh://my-mini"
+
+registry="jpccr.ccs.tencentyun.com/agent-team"
+backend_local="multica-selfhost-backend:$EXPECTED_HEAD"
+frontend_local="multica-selfhost-web:$EXPECTED_HEAD"
+backend_image="$registry/multica-backend:$EXPECTED_HEAD"
+frontend_image="$registry/multica-web:$EXPECTED_HEAD"
+docker tag "$backend_local" "$backend_image"
+docker push "$backend_image"
+docker tag "$frontend_local" "$frontend_image"
+docker push "$frontend_image"
+DESKTOP_SCRIPT
+)"
+  ssh -o RequestTTY=no "$DESKTOP_HOST" "EXPECTED_HEAD=$(printf '%q' "$EXPECTED_HEAD") bash -s" <<<"$desktop_script"
   remote_script="$(cat <<'REMOTE_SCRIPT'
 set -euo pipefail
 
@@ -235,13 +267,11 @@ set -euo pipefail
 : "${REMOTE_NAME:?}"
 : "${BRANCH:?}"
 : "${EXPECTED_HEAD:?}"
-: "${REMOTE_IMAGE_ARCHIVE:?}"
 : "${PUBLIC_URL:?}"
 
 probe_body=""
 cleanup_remote_release() {
   [ -z "$probe_body" ] || rm -f -- "$probe_body"
-  [ -z "$REMOTE_IMAGE_ARCHIVE" ] || rm -f -- "$REMOTE_IMAGE_ARCHIVE"
 }
 trap cleanup_remote_release EXIT
 cd "$REMOTE_DIR"
@@ -256,10 +286,6 @@ if ! grep -Fxq 'REMOTE_API_URL=http://127.0.0.1:8080' "$REMOTE_DIR/.env"; then
 fi
 if [ ! -d "$REMOTE_DIR/data/uploads" ] || [ ! -w "$REMOTE_DIR/data/uploads" ]; then
   echo "Existing upload directory is missing or not writable: $REMOTE_DIR/data/uploads" >&2
-  exit 3
-fi
-if [ ! -s "$REMOTE_IMAGE_ARCHIVE" ]; then
-  echo "Transferred image archive is missing or empty: $REMOTE_IMAGE_ARCHIVE" >&2
   exit 3
 fi
 
@@ -293,10 +319,11 @@ if ! docker info >/dev/null 2>&1; then
   exit 3
 fi
 
-backend_image="multica-selfhost-backend:$EXPECTED_HEAD"
-frontend_image="multica-selfhost-web:$EXPECTED_HEAD"
-docker load --input "$REMOTE_IMAGE_ARCHIVE"
+registry="jpccr.ccs.tencentyun.com/agent-team"
+backend_image="$registry/multica-backend:$EXPECTED_HEAD"
+frontend_image="$registry/multica-web:$EXPECTED_HEAD"
 for image in "$backend_image" "$frontend_image"; do
+  docker pull "$image"
   architecture="$(docker image inspect --format '{{.Architecture}}' "$image")"
   if [ "$architecture" != "amd64" ]; then
     echo "Unexpected architecture for $image: $architecture (expected amd64)." >&2
@@ -305,6 +332,11 @@ for image in "$backend_image" "$frontend_image"; do
   revision="$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")"
   if [ "$revision" != "$EXPECTED_HEAD" ]; then
     echo "Unexpected release revision for $image: $revision (expected $EXPECTED_HEAD)." >&2
+    exit 6
+  fi
+  tags="$(docker image inspect --format '{{json .RepoTags}}' "$image")"
+  if ! printf '%s\n' "$tags" | grep -Fq "\"$image\""; then
+    echo "Image does not have the expected registry tag $image: $tags" >&2
     exit 6
   fi
 done
@@ -416,9 +448,7 @@ done
 printf 'Deployed release commit: %s\n' "$(git rev-parse HEAD)"
 REMOTE_SCRIPT
 )"
-  ssh -o RequestTTY=no "$REMOTE_HOST" "REMOTE_DIR=$(printf '%q' "$REMOTE_DIR") REMOTE_NAME=$(printf '%q' "$REMOTE_NAME") BRANCH=$(printf '%q' "$branch") EXPECTED_HEAD=$(printf '%q' "$EXPECTED_HEAD") REMOTE_IMAGE_ARCHIVE=$(printf '%q' "$remote_image_archive") PUBLIC_URL=$(printf '%q' 'https://multica.zxyh.club') bash -s" <<<"$remote_script"
-  cleanup_image_artifact
-  trap - EXIT
+  ssh -o RequestTTY=no "$REMOTE_HOST" "REMOTE_DIR=$(printf '%q' "$REMOTE_DIR") REMOTE_NAME=$(printf '%q' "$REMOTE_NAME") BRANCH=$(printf '%q' "$branch") EXPECTED_HEAD=$(printf '%q' "$EXPECTED_HEAD") PUBLIC_URL=$(printf '%q' 'https://multica.zxyh.club') bash -s" <<<"$remote_script"
 fi
 
 if [ "$SKIP_PACKAGE" != "1" ]; then

@@ -4,7 +4,7 @@ name: multica-selfhost
 
 services:
   backend:
-    image: multica-selfhost-backend:${MULTICA_RELEASE_HEAD:?MULTICA_RELEASE_HEAD is required}
+    image: jpccr.ccs.tencentyun.com/agent-team/multica-backend:${MULTICA_RELEASE_HEAD:?MULTICA_RELEASE_HEAD is required}
     network_mode: host
     user: "${MULTICA_CONTAINER_UID:?MULTICA_CONTAINER_UID is required}:${MULTICA_CONTAINER_GID:?MULTICA_CONTAINER_GID is required}"
     env_file:
@@ -16,7 +16,7 @@ services:
     restart: unless-stopped
 
   frontend:
-    image: multica-selfhost-web:${MULTICA_RELEASE_HEAD:?MULTICA_RELEASE_HEAD is required}
+    image: jpccr.ccs.tencentyun.com/agent-team/multica-web:${MULTICA_RELEASE_HEAD:?MULTICA_RELEASE_HEAD is required}
     network_mode: host
     env_file:
       - .env

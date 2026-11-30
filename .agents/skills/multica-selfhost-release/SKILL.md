@@ -11,7 +11,7 @@ Use this skill for the recurring self-hosted Multica release path:
 2. Inspect the branch lifecycle and published state, then choose merge, rebase, or no-op for `upstream/main`.
 3. Push normally after merge/no-op; use `--force-with-lease` only when rebasing an already-published branch.
 4. Build and install the CLI on my-mini and my-mbp.
-5. Build pinned Linux/amd64 images on my-mini, publish them through my-mbp to the Tencent registry, then pull and deploy them on dj with Docker Compose.
+5. Build pinned Linux/amd64 images on my-mini, directly tag and push them with the dedicated Tencent registry Docker config, then pull and deploy them on dj with Docker Compose.
 6. Run `./scripts/package.sh` on my-mini and install the desktop app on my-mbp.
 7. Verify the pinned commit, both CLIs, desktop app, containers, and HTTP endpoints.
 
@@ -37,8 +37,8 @@ Use this decision order:
 
 The script's `auto` mode uses published state as a conservative mechanical proxy: published branch -> merge; unpublished branch -> rebase. For a known long-lived branch, explicitly set `MULTICA_UPSTREAM_SYNC_STRATEGY=merge` rather than relying only on the proxy.
 
-Run releases from `my-mini:/data/workspace/multica`. `my-mbp` receives the CLI and desktop app and runs the Docker CLI for registry publication; `dj` hosts the Compose-managed backend and frontend. The release reuses dj's existing database, `.env`, upload directory, and reverse-proxy ports. Loop sync runs independently on my-mini.
-Use a login shell on my-mini so `/opt/homebrew/bin/bash` (Bash 5), Go, Node, pnpm, Docker, and `file` are on `PATH`. The image build requires a clean checkout at the pinned full SHA, native Apple Silicon (`Darwin/arm64`), Docker Buildx, and an available local Docker daemon. The macOS system Bash 3 cannot parse the release script.
+Run releases from `my-mini:/data/workspace/multica`. `my-mbp` receives the CLI and desktop app. `dj` hosts the Compose-managed backend and frontend; the release reuses dj's existing database, `.env`, upload directory, and reverse-proxy ports. Loop sync runs independently on my-mini.
+Use a login shell on my-mini so `/opt/homebrew/bin/bash` (Bash 5), Go, Node, pnpm, Docker, and `file` are on `PATH`. The image build requires a clean checkout at the pinned full SHA, native Apple Silicon (`Darwin/arm64`), Docker Buildx, and an available local Docker daemon. Before release, my-mini must have the user-provisioned `~/.config/multica-registry/config.json`: a mode-0600, unencrypted, decodable Docker config containing the Tencent registry login. The user is responsible for safeguarding and maintaining this credential file; the release does not create, copy, or print it. The macOS system Bash 3 cannot parse the release script.
 
 ## Loop Sync on my-mini
 
@@ -92,9 +92,9 @@ When resolving future `upstream/main` conflicts, retain these native semantics e
 
 `build_images.sh <full-commit-sha>` accepts exactly one complete lowercase SHA-1 or SHA-256 and builds on native Apple Silicon my-mini. It runs the web typecheck/build, cross-compiles the backend binaries, and uses `docker buildx build --platform linux/amd64 --load` to leave `multica-selfhost-backend:<full-sha>` and `multica-selfhost-web:<full-sha>` in my-mini's local Docker daemon. It verifies both platforms and OCI revision labels against the SHA. Preconditions are a clean worktree whose `HEAD` exactly matches that SHA, Bash 5, pnpm/Node, Go, Docker Buildx, a running Docker daemon, and `file`.
 
-BuildKit's cache remains on my-mini for local reuse. The builder creates temporary allowlisted Docker contexts and removes them on exit; it excludes checkout caches, host `node_modules`, `.env`, and credential files from those contexts. Images remain available in the local daemon for the publish step. No `docker save` archive is created or transferred.
+BuildKit's cache remains on my-mini for local reuse. The builder creates temporary allowlisted Docker contexts and removes them on exit; it excludes checkout caches, host `node_modules`, `.env`, and credential files from those contexts. Images remain available in the local daemon for the publish step.
 
-The publish step requires SSH from my-mini to my-mbp and the `my-mini` SSH alias from my-mbp back to my-mini. On my-mbp, the release uses the existing Docker CLI and Tencent registry login stored in its Docker credential store. With `DOCKER_HOST=ssh://my-mini`, tag and push requests operate on my-mini's daemon while the CLI obtains registry credentials on my-mbp; my-mini does not need a registry login. A temporary `ssh` wrapper is prepended to `PATH` after `/opt/homebrew/bin:/usr/local/bin`; it rewrites Docker's single remote-command argument `docker system dial-stdio` to `/usr/local/bin/docker system dial-stdio`, then invokes `/usr/bin/ssh`. The wrapper is removed on exit. Credentials are not passed as command arguments or persisted by the release.
+Registry publication runs directly with my-mini's local Docker CLI and daemon. Each registry `tag` and `push` uses `DOCKER_CONFIG="$HOME/.config/multica-registry"` to load the user-provisioned Tencent login. This is an unencrypted, decodable credential file with mode 0600; the user must safeguard and maintain it. The release does not copy or print its contents.
 
 The images are tagged and pushed as `jpccr.ccs.tencentyun.com/agent-team/multica-backend:<full-sha>` and `jpccr.ccs.tencentyun.com/agent-team/multica-web:<full-sha>`. dj must be able to pull those refs using its existing Docker credentials. Before stopping either application systemd service, the release pulls each image and verifies its `amd64` architecture, full OCI revision label, and exact registry tag; it also verifies the backend binary reports the pinned commit. Compose uses the registry refs and `MULTICA_RELEASE_HEAD=<full SHA>`.
 
@@ -150,11 +150,11 @@ git push --force-with-lease origin "$branch"      # published branch, rewrite ex
 
 Build the CLI on my-mini and install it locally and on my-mbp using `run_release.sh`. The script signs the uploaded CLI and verifies the commit on both hosts.
 
-`run_release.sh` fast-forwards the dj checkout and verifies it matches the pinned `HEAD`, builds the images directly into my-mini's Docker daemon, then uses my-mbp's Docker CLI over `ssh://my-mini` to tag and push both full-SHA registry refs. It does not save, scp, or load an image archive. The remote script pulls and validates both registry images before stopping the former systemd services, then deploys with `docker-compose.selfhost.release.yml` and the ephemeral `MULTICA_RELEASE_HEAD=<full SHA>` Compose variable. The SHA is not written to `.env` or another persistent configuration file.
+`run_release.sh` builds the images directly into my-mini's Docker daemon, then uses my-mini's Docker CLI to tag and push both full-SHA registry refs with `DOCKER_CONFIG="$HOME/.config/multica-registry"`. The remote script fast-forwards the dj checkout, verifies the pinned `HEAD`, pulls and validates both registry images before stopping the former systemd services, then deploys with `docker-compose.selfhost.release.yml` and the ephemeral `MULTICA_RELEASE_HEAD=<full SHA>` Compose variable. The SHA is not written to `.env` or another persistent configuration file.
 
 The release Compose file reuses dj's existing `.env`, local PostgreSQL, `8080`/`3000` ports, reverse proxy, and `data/uploads` directory. Both containers use host networking so PostgreSQL's loopback listener and the frontend's `REMOTE_API_URL=http://127.0.0.1:8080` remain reachable. The backend runs with the remote user's UID/GID so new uploads remain writable by that user.
 
-Before stopping the former systemd application services, the release pulls and verifies both full-SHA registry images. It then enables Docker at boot, starts Compose containers with `restart: unless-stopped`, and waits for backend HTTP validation before starting the frontend. The backend entrypoint runs its normal schema migration. No database or application backup is made, no GitLab cutover is run, and failures are reported without automatic database restore or rollback. Do not report a release complete unless the pinned remote commit, image identities, both containers, and direct/public HTTP checks all match.
+Before stopping the former systemd application services, the release pulls and verifies both full-SHA registry images. It then enables Docker at boot, starts Compose containers with `restart: unless-stopped`, and waits for backend HTTP validation before starting the frontend. The backend entrypoint runs its normal schema migration. No database or application backup is made, and failures are reported without automatic database restore or rollback. Do not report a release complete unless the pinned remote commit, image identities, both containers, and direct/public HTTP checks all match.
 
 Package on my-mini and install the app on my-mbp with `run_release.sh`. The target must have `~/.multica/desktop.json`; its runtime configuration is not embedded in the app.
 

@@ -210,56 +210,17 @@ if [ "$SKIP_DEPLOY" != "1" ]; then
 fi
 
 if [ "$SKIP_DEPLOY" != "1" ]; then
-  echo "==> Publish registry images from $DESKTOP_HOST, then deploy to $REMOTE_HOST:$REMOTE_DIR"
-  desktop_script="$(cat <<'DESKTOP_SCRIPT'
-set -euo pipefail
+  echo "==> Publish registry images on my-mini, then deploy to $REMOTE_HOST:$REMOTE_DIR"
+  registry="jpccr.ccs.tencentyun.com/agent-team"
+  backend_local="multica-selfhost-backend:$EXPECTED_HEAD"
+  frontend_local="multica-selfhost-web:$EXPECTED_HEAD"
+  backend_image="$registry/multica-backend:$EXPECTED_HEAD"
+  frontend_image="$registry/multica-web:$EXPECTED_HEAD"
+  DOCKER_CONFIG="$HOME/.config/multica-registry" docker tag "$backend_local" "$backend_image"
+  DOCKER_CONFIG="$HOME/.config/multica-registry" docker push "$backend_image"
+  DOCKER_CONFIG="$HOME/.config/multica-registry" docker tag "$frontend_local" "$frontend_image"
+  DOCKER_CONFIG="$HOME/.config/multica-registry" docker push "$frontend_image"
 
-: "${EXPECTED_HEAD:?}"
-
-export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
-wrapper_dir="$(mktemp -d "${TMPDIR:-/tmp}/multica-docker-ssh.XXXXXX")"
-cleanup_docker_ssh_wrapper() {
-  rm -rf -- "$wrapper_dir"
-}
-trap cleanup_docker_ssh_wrapper EXIT
-
-cat >"$wrapper_dir/ssh" <<'SSH_WRAPPER'
-#!/usr/bin/env bash
-set -euo pipefail
-
-ssh_args=("$@")
-rewritten=0
-for ((index = 0; index < ${#ssh_args[@]}; index++)); do
-  if [[ "${ssh_args[index]}" == "docker system dial-stdio" ]]; then
-    ssh_args[index]="/usr/local/bin/docker system dial-stdio"
-    rewritten=1
-    break
-  fi
-done
-if [ "$rewritten" != "1" ]; then
-  echo "Docker SSH transport command did not contain docker system dial-stdio." >&2
-  exit 3
-fi
-exec /usr/bin/ssh "${ssh_args[@]}"
-SSH_WRAPPER
-chmod 0700 "$wrapper_dir/ssh"
-
-export PATH="$wrapper_dir:$PATH"
-unset DOCKER_CONTEXT
-export DOCKER_HOST="ssh://my-mini"
-
-registry="jpccr.ccs.tencentyun.com/agent-team"
-backend_local="multica-selfhost-backend:$EXPECTED_HEAD"
-frontend_local="multica-selfhost-web:$EXPECTED_HEAD"
-backend_image="$registry/multica-backend:$EXPECTED_HEAD"
-frontend_image="$registry/multica-web:$EXPECTED_HEAD"
-docker tag "$backend_local" "$backend_image"
-docker push "$backend_image"
-docker tag "$frontend_local" "$frontend_image"
-docker push "$frontend_image"
-DESKTOP_SCRIPT
-)"
-  ssh -o RequestTTY=no "$DESKTOP_HOST" "EXPECTED_HEAD=$(printf '%q' "$EXPECTED_HEAD") bash -s" <<<"$desktop_script"
   remote_script="$(cat <<'REMOTE_SCRIPT'
 set -euo pipefail
 

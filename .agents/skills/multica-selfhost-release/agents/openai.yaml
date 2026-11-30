@@ -1,4 +1,4 @@
 interface:
   display_name: "Multica Selfhost Release"
   short_description: "Build and deploy pinned self-host containers"
-  default_prompt: "Use $multica-selfhost-release on my-mini to sync upstream and build pinned Linux/amd64 images; use my-mbp's authenticated Docker CLI over ssh://my-mini to push full-SHA Tencent registry tags, then pull and deploy them to dj with Docker Compose; update both CLIs and package/install the macOS app on my-mbp."
+  default_prompt: "Use $multica-selfhost-release on my-mini to sync upstream and build pinned Linux/amd64 images; directly tag and push both full-SHA Tencent registry tags with DOCKER_CONFIG=$HOME/.config/multica-registry, then pull and deploy them to dj with Docker Compose; update both CLIs and package/install the macOS app on my-mbp."

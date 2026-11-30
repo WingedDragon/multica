@@ -13,6 +13,9 @@ LOG="$TMP/commands.log"
 
 mkdir -p "$FAKE_BIN" "$REPO/server/bin" "$HOME_DIR/.multica"
 printf '{}\n' >"$HOME_DIR/.multica/desktop.json"
+mkdir -p "$HOME_DIR/.config/multica-registry"
+printf '{}\n' >"$HOME_DIR/.config/multica-registry/config.json"
+chmod 0600 "$HOME_DIR/.config/multica-registry/config.json"
 : >"$LOG"
 mkdir -p "$REPO/.agents/skills/multica-selfhost-release/scripts"
 cat >"$REPO/.agents/skills/multica-selfhost-release/scripts/build_images.sh" <<'SH'
@@ -132,14 +135,6 @@ if [ "${MULTICA_TEST_EXEC_SSH:-0}" != "1" ]; then
   cat >>"$MULTICA_TEST_LOG"
   exit 0
 fi
-if [ "$host" = "my-mini" ]; then
-  if [ "$#" -ne 1 ] || [ "$1" != "/usr/local/bin/docker system dial-stdio" ]; then
-    echo "Docker SSH wrapper did not use the mini Docker command: $*" >&2
-    exit 9
-  fi
-  echo "docker-daemon ssh my-mini $*" >>"$MULTICA_TEST_LOG"
-  exit 0
-fi
 docker() {
   "$MULTICA_TEST_FAKE_DOCKER" "$@"
 }
@@ -189,13 +184,11 @@ backend_local="multica-selfhost-backend:$head"
 frontend_local="multica-selfhost-web:$head"
 backend_image="$registry/multica-backend:$head"
 frontend_image="$registry/multica-web:$head"
-ensure_mini_docker_ssh() {
-  test "$MULTICA_TEST_SSH_HOST" = my-mbp
-  test "$DOCKER_HOST" = ssh://my-mini
-  transport_path="${PATH%%:*}"
-  case "$transport_path" in */multica-docker-ssh.*) ;; *) exit 9 ;; esac
-  test -x "$transport_path/ssh"
-  echo "docker-transport $transport_path" >>"$MULTICA_TEST_LOG"
+ensure_mini_registry_config() {
+  test "$MULTICA_TEST_SSH_HOST" = my-mini
+  test "${DOCKER_CONFIG:-}" = "$HOME/.config/multica-registry"
+  test -f "$DOCKER_CONFIG/config.json"
+  echo "docker-config[$MULTICA_TEST_SSH_HOST] $DOCKER_CONFIG" >>"$MULTICA_TEST_LOG"
 }
 compose_image() {
   local service="$1"
@@ -222,22 +215,22 @@ esac
 case "$*" in
   "info") test "$MULTICA_TEST_SSH_HOST" = dj ;;
   "tag $backend_local $backend_image")
-    ensure_mini_docker_ssh
+    ensure_mini_registry_config
     test -f "$state/built_backend"
     : >"$state/tagged_backend"
     ;;
   "tag $frontend_local $frontend_image")
-    ensure_mini_docker_ssh
+    ensure_mini_registry_config
     test -f "$state/built_web"
     : >"$state/tagged_web"
     ;;
   "push $backend_image")
-    ensure_mini_docker_ssh
+    ensure_mini_registry_config
     test -f "$state/tagged_backend"
     : >"$state/published_backend"
     ;;
   "push $frontend_image")
-    ensure_mini_docker_ssh
+    ensure_mini_registry_config
     test -f "$state/tagged_web"
     : >"$state/published_web"
     ;;
@@ -516,6 +509,7 @@ MULTICA_TEST_HEAD="$release_head" \
 MULTICA_TEST_REGISTRY_STATE="$registry_state" \
 MULTICA_TEST_FAKE_DOCKER="$FAKE_BIN/docker" \
 MULTICA_TEST_LOG="$integration_log" \
+MULTICA_TEST_SSH_HOST=my-mini \
 MULTICA_TEST_EXEC_SSH=1 \
 MULTICA_UPSTREAM_SYNC_STRATEGY=auto \
 MULTICA_TEST_UPSTREAM_INTEGRATED=1 \
@@ -524,15 +518,19 @@ MULTICA_SKIP_PACKAGE=1 \
 MULTICA_SKIP_INSTALL=1 \
 "$SCRIPT_DIR/run_release.sh" >/dev/null
 grep -Fxq "build_images $release_head" "$integration_log"
-test "$(grep -Fc 'docker-transport ' "$integration_log")" -eq 4
+test "$(grep -Fc "docker-config[my-mini] $HOME_DIR/.config/multica-registry" "$integration_log")" -eq 4
+! grep -Fq 'docker-transport ' "$integration_log"
 ! grep -Fq 'scp ' "$integration_log"
 ! grep -Fq 'multica-images-' "$integration_log"
-grep -Fq "docker[my-mbp] tag multica-selfhost-backend:$release_head $backend_image" "$integration_log"
-grep -Fq "docker[my-mbp] push $backend_image" "$integration_log"
-grep -Fq "docker[my-mbp] tag multica-selfhost-web:$release_head $frontend_image" "$integration_log"
-grep -Fq "docker[my-mbp] push $frontend_image" "$integration_log"
+! grep -Fq 'docker[my-mbp]' "$integration_log"
+grep -Fq "docker[my-mini] tag multica-selfhost-backend:$release_head $backend_image" "$integration_log"
+grep -Fq "docker[my-mini] push $backend_image" "$integration_log"
+grep -Fq "docker[my-mini] tag multica-selfhost-web:$release_head $frontend_image" "$integration_log"
+grep -Fq "docker[my-mini] push $frontend_image" "$integration_log"
 grep -Fq "docker[dj] pull $backend_image" "$integration_log"
 grep -Fq "docker[dj] pull $frontend_image" "$integration_log"
+! grep -Fq 'DOCKER_HOST="ssh://my-mini"' "$SCRIPT_DIR/run_release.sh"
+! grep -Fq 'multica-docker-ssh.' "$SCRIPT_DIR/run_release.sh"
 grep -Fq "docker[dj] image inspect --format {{.Architecture}} $backend_image" "$integration_log"
 grep -Fq "docker[dj] image inspect --format {{.Architecture}} $frontend_image" "$integration_log"
 grep -Fq "docker[dj] image inspect --format {{index .Config.Labels \"org.opencontainers.image.revision\"}} $backend_image" "$integration_log"
@@ -552,8 +550,8 @@ test "$(grep -Fc "docker[dj] compose --env-file $remote_root/.env -f $remote_roo
 disable_line="$(grep -n '^systemctl disable --now multica-backend.service multica-frontend.service' "$integration_log" | cut -d: -f1)"
 backend_line="$(grep -n -F "docker[dj] compose --env-file $remote_root/.env -f $remote_root/docker-compose.selfhost.release.yml up -d --force-recreate backend" "$integration_log" | cut -d: -f1)"
 frontend_line="$(grep -n -F "docker[dj] compose --env-file $remote_root/.env -f $remote_root/docker-compose.selfhost.release.yml up -d --force-recreate frontend" "$integration_log" | cut -d: -f1)"
-publish_backend_line="$(grep -n -F "docker[my-mbp] push $backend_image" "$integration_log" | cut -d: -f1)"
-publish_frontend_line="$(grep -n -F "docker[my-mbp] push $frontend_image" "$integration_log" | cut -d: -f1)"
+publish_backend_line="$(grep -n -F "docker[my-mini] push $backend_image" "$integration_log" | cut -d: -f1)"
+publish_frontend_line="$(grep -n -F "docker[my-mini] push $frontend_image" "$integration_log" | cut -d: -f1)"
 pull_backend_line="$(grep -n -F "docker[dj] pull $backend_image" "$integration_log" | cut -d: -f1)"
 pull_frontend_line="$(grep -n -F "docker[dj] pull $frontend_image" "$integration_log" | cut -d: -f1)"
 version_line="$(grep -n -F "docker[dj] run --rm --network host --entrypoint ./multica $backend_image version" "$integration_log" | cut -d: -f1)"

@@ -12,6 +12,7 @@
 8. 已提供仓库前缀 `jpccr.ccs.tencentyun.com/agent-team`，并选择新建 `multica-backend`、`multica-web` 两个仓库；镜像以最终 commit 的完整 SHA 作为 tag。my-mini 直接使用本机 Docker daemon 中的镜像推送到腾讯个人镜像仓库，dj 使用已有凭据拉取；凭据值不得写入文档、仓库或镜像。
 9. “注意镜像应该做好 dockerfile cache, 避免每次全量重传/拉取”——按层复用构建缓存和镜像内容，减少相邻版本部署时的重复构建与传输。
 10. 后续用户确认：允许 my-mini 登录腾讯个人镜像仓库，并允许在专用 Docker 配置文件 `~/.config/multica-registry/config.json` 中存放可解码凭据；推送时通过 `DOCKER_CONFIG="$HOME/.config/multica-registry"` 使用该配置，不改变现有默认 Docker config。该文件不是加密存储，权限必须为 `0600`；文档不得包含任何实际凭据。
+11. “不需要考虑重启”——以当前部署的服务和访问状态验收。
 
 ## 目标和范围
 
@@ -23,7 +24,7 @@
 
 - 根据分支和远端状态按既有规则同步上游，固定最终 commit；前端、后端和 CLI 的构建信息均对应这一 commit。后续 commit 发生变化则重新构建相应发布产物。
 - 后端为 Linux/amd64 编译并打包；前端在 my-mini 原生构建 Next.js standalone 输出，再构造包含 Linux/amd64 运行依赖的镜像。前端构建和运行依赖的原生模块必须在目标架构验证；不得把 Darwin 原生模块当作 Linux 模块使用。不得依赖在 Apple Silicon 上模拟执行完整 x86 Next.js 构建。
-- my-mini 将按 commit 标识的镜像直接构建到本机 Docker daemon，标签为 `multica-selfhost-backend:<完整 SHA>` 和 `multica-selfhost-web:<完整 SHA>`。在 my-mini 上通过 `DOCKER_CONFIG="$HOME/.config/multica-registry"` 使用专用 Docker 配置登录腾讯个人镜像仓库，并对本机 daemon 中的镜像按完整 SHA 打 tag 和直接推送。配置文件 `~/.config/multica-registry/config.json` 权限必须为 `0600`；它不是加密存储，其中凭据可解码读取。不得改变现有默认 Docker config，也不得将凭据值写入命令参数、文档、仓库或镜像。dj 使用其现有凭据按相同完整 SHA tag 拉取 `jpccr.ccs.tencentyun.com/agent-team/multica-backend:<完整 SHA>` 和 `jpccr.ccs.tencentyun.com/agent-team/multica-web:<完整 SHA>`，部署前确认镜像架构和身份。Compose 使用现有环境配置与数据目录，PostgreSQL 保持现有实例。容器网络须能访问现有仅监听宿主机回环地址的 PostgreSQL；前端到后端及外部入口保持原有访问能力。首次切换停用原有 systemd 应用服务，避免端口竞争和重启后重复启动；Docker 服务在主机重启后可恢复。
+- my-mini 将按 commit 标识的镜像直接构建到本机 Docker daemon，标签为 `multica-selfhost-backend:<完整 SHA>` 和 `multica-selfhost-web:<完整 SHA>`。在 my-mini 上通过 `DOCKER_CONFIG="$HOME/.config/multica-registry"` 使用专用 Docker 配置登录腾讯个人镜像仓库，并对本机 daemon 中的镜像按完整 SHA 打 tag 和直接推送。配置文件 `~/.config/multica-registry/config.json` 权限必须为 `0600`；它不是加密存储，其中凭据可解码读取。不得改变现有默认 Docker config，也不得将凭据值写入命令参数、文档、仓库或镜像。dj 使用其现有凭据按相同完整 SHA tag 拉取 `jpccr.ccs.tencentyun.com/agent-team/multica-backend:<完整 SHA>` 和 `jpccr.ccs.tencentyun.com/agent-team/multica-web:<完整 SHA>`，部署前确认镜像架构和身份。Compose 使用现有环境配置与数据目录，PostgreSQL 保持现有实例。容器网络须能访问现有仅监听宿主机回环地址的 PostgreSQL；前端到后端及外部入口保持原有访问能力。首次切换停用原有 systemd 应用服务，避免端口竞争。
 - Dockerfile 将稳定基础镜像和目标平台依赖放在可跨 commit 复用的较早层，将代码、构建产物及其他频繁变化的输入放在后续层；代码或版本变化只应使受影响的层及其下游失效。保留 my-mini Docker daemon 的构建缓存，并让 registry/Docker 按内容复用未变化的镜像层，避免每次全量重建、重传或拉取。
 - 按现有应用设置保留上传文件位置和权限，保持客户端和外部代理可访问的地址、端口及 WebSocket 行为。前端构建期和运行期配置按 Next.js 实际语义提供，以现有部署为准。
 
@@ -38,7 +39,7 @@
 
 - 对需求 1–4、7–8、10：从 my-mini 构建同一完整 commit 的 Linux/amd64 前后端镜像，直接存于 my-mini Docker daemon；my-mini 使用 `DOCKER_CONFIG="$HOME/.config/multica-registry"` 中的专用配置登录腾讯仓库，并从该 daemon 直接按完整 SHA 打 tag、推送。`~/.config/multica-registry/config.json` 权限为 `0600`，不是加密存储，其中凭据可解码读取；现有默认 Docker config 不变，任何实际凭据值不得出现在命令参数、文档、仓库或镜像中。my-mini 不创建或传输镜像归档；dj 使用已有凭据拉取相同完整 SHA tag 并运行该镜像；CLI 和桌面应用与该 commit 对应。
 - 对需求 1、9：对相邻 commit 的变更执行构建与推拉验证，确认稳定基础镜像和平台依赖层命中构建缓存，未变化的镜像层按内容复用；只有代码或版本变化所影响的层需要重新构建、推送或拉取。
-- 对需求 3–4：dj 重启后前后端容器恢复，旧 systemd 服务不抢占端口；现有代理、浏览器/API 和 WebSocket 能正常访问。
+- 对需求 3–4、11：旧 systemd 服务不抢占端口；现有代理、浏览器/API 和 WebSocket 能正常访问。
 - 对需求 3–5：现有数据库记录和上传文件在切换后可用；部署不创建备份，允许停机，并继续使用现有数据库和配置。
 - 对需求 4：前端页面、API 转发及关键构建期配置在 Linux 容器中正常工作；验证运行时依赖属于 Linux/amd64。
 - 对需求 4–6：迁移或容器启动失败时发布结果明确失败，不自动用数据库快照覆盖数据；发布流程执行常规 schema 迁移。

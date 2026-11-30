@@ -475,7 +475,7 @@ func parseGitLabTimeRequired(s string) pgtype.Timestamptz {
 	return t
 }
 
-func firstNonEmpty(values ...string) string {
+func firstNonBlankGitLabValue(values ...string) string {
 	for _, value := range values {
 		if strings.TrimSpace(value) != "" {
 			return value

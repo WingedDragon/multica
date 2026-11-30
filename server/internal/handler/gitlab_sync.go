@@ -543,13 +543,13 @@ func (h *Handler) refreshVCSGitLabJobs(ctx context.Context, api gitLabDetailAPI,
 				projectID = detail.ProjectID
 			}
 			pipeline.ProjectID = projectID
-			pipeline.SHA = firstNonEmpty(detail.SHA, pipeline.SHA)
-			pipeline.Ref = firstNonEmpty(detail.Ref, pipeline.Ref)
-			pipeline.Status = firstNonEmpty(detail.Status, pipeline.Status)
-			pipeline.WebURL = firstNonEmpty(detail.WebURL, pipeline.WebURL)
-			pipeline.UpdatedAt = firstNonEmpty(detail.UpdatedAt, pipeline.UpdatedAt)
-			pipeline.FinishedAt = firstNonEmpty(detail.FinishedAt, pipeline.FinishedAt)
-			pipeline.CreatedAt = firstNonEmpty(detail.CreatedAt, pipeline.CreatedAt)
+			pipeline.SHA = firstNonBlankGitLabValue(detail.SHA, pipeline.SHA)
+			pipeline.Ref = firstNonBlankGitLabValue(detail.Ref, pipeline.Ref)
+			pipeline.Status = firstNonBlankGitLabValue(detail.Status, pipeline.Status)
+			pipeline.WebURL = firstNonBlankGitLabValue(detail.WebURL, pipeline.WebURL)
+			pipeline.UpdatedAt = firstNonBlankGitLabValue(detail.UpdatedAt, pipeline.UpdatedAt)
+			pipeline.FinishedAt = firstNonBlankGitLabValue(detail.FinishedAt, pipeline.FinishedAt)
+			pipeline.CreatedAt = firstNonBlankGitLabValue(detail.CreatedAt, pipeline.CreatedAt)
 		}
 		if projectID != sourceProjectID && projectID != targetProjectID {
 			return fmt.Errorf("gitlab: pipeline %d belongs to unexpected project %d", pipeline.ID, projectID)

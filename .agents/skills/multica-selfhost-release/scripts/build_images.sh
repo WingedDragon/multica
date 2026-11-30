@@ -116,6 +116,7 @@ cp "$repo_root/docker/selfhost/Dockerfile.backend" "$backend_context/Dockerfile"
 cp "$repo_root/docker/entrypoint.sh" "$backend_context/entrypoint.sh"
 cp "$repo_root/LICENSE" "$repo_root/NOTICE" "$backend_context/"
 cp -R "$repo_root/server/migrations/." "$backend_context/migrations/"
+chmod -R a+rX "$backend_context/migrations"
 
 mkdir -p "$web_context/apps/web" "$web_context/apps/mobile/patches" "$web_context/patches" "$web_context/packages"
 cp "$repo_root/docker/selfhost/Dockerfile.web" "$web_context/Dockerfile"

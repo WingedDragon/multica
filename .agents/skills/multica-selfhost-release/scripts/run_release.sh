@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REPO="${MULTICA_REPO:-/Users/dong/.wtc/projects/multica}"
-MY_MINI_HOST="${MULTICA_MY_MINI_HOST:-${MULTICA_REMOTE_JUMP:-my-mini}}"
+REPO="${MULTICA_REPO:-/data/workspace/multica}"
+DESKTOP_HOST="${MULTICA_DESKTOP_HOST:-my-mbp}"
 REMOTE_HOST="${MULTICA_REMOTE_HOST:-dj}"
 REMOTE_DIR="${MULTICA_REMOTE_DIR:-/home/ubuntu/apps/multica}"
 REMOTE_NAME="${MULTICA_REMOTE_NAME:-wingeddragon}"
@@ -124,16 +124,14 @@ install_local_cli() {
   printf '%s\n' "$output" | grep -Fq "commit: $EXPECTED_COMMIT"
 }
 
-run_my_mini_zsh() {
+run_desktop_zsh() {
   local script="$1"
-  # Rebase note: use zsh -lc for my-mini so Homebrew is discoverable even from
-  # a non-login ssh command; this matches prior daemon/PATH recovery work.
-  ssh -o RequestTTY=no "$MY_MINI_HOST" "zsh -lc $(printf '%q' "$script")"
+  ssh -o RequestTTY=no "$DESKTOP_HOST" "zsh -lc $(printf '%q' "$script")"
 }
 
-install_my_mini_cli() {
-  echo "==> my-mini CLI install: ~/.local/bin/multica"
-  run_my_mini_zsh '
+install_desktop_cli() {
+  echo "==> Desktop CLI install on $DESKTOP_HOST"
+  run_desktop_zsh '
 set -euo pipefail
 mkdir -p "$HOME/.local/bin"
 if command -v brew >/dev/null 2>&1 && brew list --formula multica >/dev/null 2>&1; then
@@ -141,8 +139,8 @@ if command -v brew >/dev/null 2>&1 && brew list --formula multica >/dev/null 2>&
 fi
 '
   remote_tmp=".local/bin/multica.upload.$$"
-  scp -o RequestTTY=no "$CLI_BIN" "$MY_MINI_HOST:~/$remote_tmp"
-  run_my_mini_zsh "chmod 0755 \"\$HOME/$remote_tmp\" && codesign --force --sign - \"\$HOME/$remote_tmp\" && mv \"\$HOME/$remote_tmp\" \"\$HOME/.local/bin/multica\" && codesign --verify --strict \"\$HOME/.local/bin/multica\" && output=\$(\"\$HOME/.local/bin/multica\" version) && printf '%s\\n' \"\$output\" && printf '%s\\n' \"\$output\" | grep -Fq 'commit: $EXPECTED_COMMIT'"
+  scp -o RequestTTY=no "$CLI_BIN" "$DESKTOP_HOST:~/$remote_tmp"
+  run_desktop_zsh "chmod 0755 \"\$HOME/$remote_tmp\" && codesign --force --sign - \"\$HOME/$remote_tmp\" && mv \"\$HOME/$remote_tmp\" \"\$HOME/.local/bin/multica\" && codesign --verify --strict \"\$HOME/.local/bin/multica\" && output=\$(\"\$HOME/.local/bin/multica\" version) && printf '%s\\n' \"\$output\" && printf '%s\\n' \"\$output\" | grep -Fq 'commit: $EXPECTED_COMMIT'"
 }
 
 sync_upstream() {
@@ -260,7 +258,7 @@ if [ "$SKIP_CLI_INSTALL" != "1" ]; then
   assert_release_head
   build_cli
   install_local_cli
-  install_my_mini_cli
+  install_desktop_cli
 fi
 
 if [ "$SKIP_DEPLOY" != "1" ]; then
@@ -1649,28 +1647,30 @@ if [ "$SKIP_INSTALL" != "1" ]; then
     echo "Missing app bundle: $app_path" >&2
     exit 3
   fi
-  echo "==> Replace /Applications/Multica.app"
-  osascript -e 'tell application "Multica" to quit' >/dev/null 2>&1 || true
-  for _ in $(seq 1 20); do
-    if ! pgrep -f '/Applications/Multica.app/Contents/MacOS/Multica|/Applications/Multica.app/Contents/Frameworks/Multica Helper' >/dev/null; then
-      break
-    fi
-    sleep 1
-  done
-  pkill -f '/Applications/Multica.app/Contents/MacOS/Multica|/Applications/Multica.app/Contents/Frameworks/Multica Helper' >/dev/null 2>&1 || true
-  rm -rf /Applications/Multica.app
-  ditto "$app_path" /Applications/Multica.app
-  xattr -dr com.apple.quarantine /Applications/Multica.app 2>/dev/null || true
-  /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' /Applications/Multica.app/Contents/Info.plist
-  installed_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' /Applications/Multica.app/Contents/Info.plist)"
-  if [ "$installed_version" != "$EXPECTED_VERSION" ]; then
-    echo "Installed app version $installed_version does not match release $EXPECTED_VERSION" >&2
-    exit 3
-  fi
-  open -a /Applications/Multica.app
+  echo "==> Install desktop app on $DESKTOP_HOST"
+  app_archive="$(mktemp -t multica-app)"
+  ditto -c -k --sequesterRsrc --keepParent "$app_path" "$app_archive"
+  remote_app_archive="/tmp/multica-app-$EXPECTED_COMMIT.zip"
+  scp -o RequestTTY=no "$app_archive" "$DESKTOP_HOST:$remote_app_archive"
+  rm -f "$app_archive"
+  run_desktop_zsh "set -e
+tmp=\$(mktemp -d)
+ditto -x -k '$remote_app_archive' \"\$tmp\"
+version=\$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \"\$tmp/Multica.app/Contents/Info.plist\")
+test \"\$version\" = '$EXPECTED_VERSION'
+codesign --verify --deep --strict \"\$tmp/Multica.app\"
+test -f \"\$HOME/.multica/desktop.json\"
+osascript -e 'tell application \"Multica\" to quit' || true
+rm -rf /Applications/Multica.app
+ditto \"\$tmp/Multica.app\" /Applications/Multica.app
+xattr -dr com.apple.quarantine /Applications/Multica.app || true
+codesign --verify --deep --strict /Applications/Multica.app
+rm -rf \"\$tmp\" '$remote_app_archive'
+printf 'Installed desktop version: %s\\n' \"\$version\"
+open -a /Applications/Multica.app"
 fi
 
 assert_release_head
 
-echo "==> Local runtime config"
-cat "$HOME/.multica/desktop.json"
+echo "==> Desktop runtime config"
+run_desktop_zsh 'cat "$HOME/.multica/desktop.json"'

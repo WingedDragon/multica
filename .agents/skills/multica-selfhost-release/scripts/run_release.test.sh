@@ -141,6 +141,12 @@ echo "ssh $*" >>"$MULTICA_TEST_LOG"
 cat >>"$MULTICA_TEST_LOG"
 SH
 
+
+cat >"$FAKE_BIN/ditto" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "ditto $*" >>"$MULTICA_TEST_LOG"
+SH
 chmod 0755 "$FAKE_BIN"/*
 
 PATH="$FAKE_BIN:$PATH" \
@@ -161,13 +167,29 @@ grep -q 'go build .* ./cmd/multica' "$LOG"
 test "$(grep -Fc 'brew list --formula multica' "$LOG")" -eq 2
 test "$(grep -Fc 'brew uninstall multica' "$LOG")" -eq 2
 grep -q "install -m 0755 $REPO/server/bin/multica $HOME_DIR/.local/bin/multica" "$LOG"
-grep -Fq 'ssh -o RequestTTY=no my-mini zsh -lc' "$LOG"
-grep -Fq "scp -o RequestTTY=no $REPO/server/bin/multica my-mini:~/.local/bin/multica.upload." "$LOG"
+grep -Fq 'ssh -o RequestTTY=no my-mbp zsh -lc' "$LOG"
+grep -Fq "scp -o RequestTTY=no $REPO/server/bin/multica my-mbp:~/.local/bin/multica.upload." "$LOG"
 grep -q 'mv.*multica.upload.*multica.*version' "$LOG"
 grep -q 'codesign.*--force.*--sign.*multica.upload' "$LOG"
 grep -q 'codesign.*--verify.*--strict.*multica' "$LOG"
 
 test -x "$HOME_DIR/.local/bin/multica"
+
+mkdir -p "$REPO/apps/desktop/dist/mac-arm64/Multica.app"
+install_log="$TMP/desktop-install.log"
+: >"$install_log"
+PATH="$FAKE_BIN:$PATH" \
+HOME="$HOME_DIR" \
+MULTICA_REPO="$REPO" \
+MULTICA_TEST_LOG="$install_log" \
+MULTICA_TEST_UPSTREAM_INTEGRATED=1 \
+MULTICA_SKIP_CLI_INSTALL=1 \
+MULTICA_SKIP_DEPLOY=1 \
+MULTICA_SKIP_PACKAGE=1 \
+"$SCRIPT_DIR/run_release.sh" >/dev/null
+grep -Fq 'ditto -c -k --sequesterRsrc --keepParent' "$install_log"
+grep -Fq 'my-mbp:/tmp/multica-app-abc1234.zip' "$install_log"
+grep -Fq 'ssh -o RequestTTY=no my-mbp zsh -lc' "$install_log"
 
 run_git_only_case() {
   local name="$1"
@@ -274,8 +296,8 @@ fi
 grep -Fq 'git merge --ff-only "$REMOTE_NAME/$BRANCH"' "$SCRIPT_DIR/run_release.sh"
 ! grep -Fq 'git reset --hard "$REMOTE_NAME/$BRANCH"' "$SCRIPT_DIR/run_release.sh"
 
-# Deploy direct from this Mac. my-mini remains only the CLI-install target.
-grep -Fq 'MY_MINI_HOST="${MULTICA_MY_MINI_HOST:-${MULTICA_REMOTE_JUMP:-my-mini}}"' "$SCRIPT_DIR/run_release.sh"
+# Deploy from the build host; the desktop host receives the CLI and app.
+grep -Fq 'DESKTOP_HOST="${MULTICA_DESKTOP_HOST:-my-mbp}"' "$SCRIPT_DIR/run_release.sh"
 grep -Fq 'ssh -o RequestTTY=no "$REMOTE_HOST"' "$SCRIPT_DIR/run_release.sh"
 ! grep -Fq 'ssh "$REMOTE_JUMP" "ssh $REMOTE_HOST' "$SCRIPT_DIR/run_release.sh"
 
@@ -299,7 +321,7 @@ grep -Fq 'WEB_BUILD_MAX_OLD_SPACE_SIZE_MB="${MULTICA_WEB_BUILD_MAX_OLD_SPACE_SIZ
 ! grep -Fq 'litellm' "$SCRIPT_DIR/run_release.sh"
 grep -Fq 'sudo systemctl stop multica-frontend multica-backend' "$SCRIPT_DIR/run_release.sh"
 grep -Fq 'sudo systemctl start multica-backend multica-frontend' "$SCRIPT_DIR/run_release.sh"
-grep -Fq 'curl --noproxy "*" --retry 10 --retry-all-errors --retry-delay 1 --max-time 20 --fail --silent --show-error "$PUBLIC_URL/"' "$SCRIPT_DIR/run_release.sh"
+grep -Fq 'curl --noproxy "*" --retry 10 --retry-all-errors --retry-delay 1 --max-time 20 --fail --silent --show-error "$smoke_url/"' "$SCRIPT_DIR/run_release.sh"
 ! grep -Fq 'sudo swapoff -a' "$SCRIPT_DIR/run_release.sh"
 ! grep -Fq 'systemd-run' "$SCRIPT_DIR/run_release.sh"
 
@@ -310,7 +332,7 @@ grep -Fq 'EXPECTED_HEAD=' "$SCRIPT_DIR/run_release.sh"
 grep -Fq 'EXPECTED_COMMIT=' "$SCRIPT_DIR/run_release.sh"
 grep -Fq 'EXPECTED_VERSION=' "$SCRIPT_DIR/run_release.sh"
 grep -Fq 'commit: $EXPECTED_COMMIT' "$SCRIPT_DIR/run_release.sh"
-grep -Fq 'does not match release $EXPECTED_VERSION' "$SCRIPT_DIR/run_release.sh"
+grep -Fq 'codesign --verify --deep --strict' "$SCRIPT_DIR/run_release.sh"
 
 # A deploy run builds and uploads the local artifact. The fake SSH endpoint
 # records the pinned remote script without changing the test host.

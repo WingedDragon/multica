@@ -21,7 +21,9 @@ run the server deployment workflow.
   requires neither Google Play nor EAS credentials, and is not a public-release
   signature.
 - `android/` is generated and ignored. Regenerate it for every build; do not
-  commit it or hand-edit it outside this one build workflow.
+  commit it or hand-edit it outside this one build workflow. After prebuild,
+  copy `/data/services/android-signing/multica-debug.keystore` to
+  `apps/mobile/android/app/debug.keystore` to preserve the installed app's signature.
 
 ## Required generated-project compatibility overrides
 
@@ -66,7 +68,7 @@ pnpm --filter @multica/mobile exec expo prebuild --platform android --clean --no
 Make the two required generated-file overrides:
 
 1. In `apps/mobile/android/gradle/wrapper/gradle-wrapper.properties`, replace
-   `gradle-9.0.0-bin` with `gradle-8.14.3-bin`.
+   `gradle-9.3.1-bin` with `gradle-8.14.3-bin`.
 2. In the `react {}` block of `apps/mobile/android/app/build.gradle`, insert
    this line immediately after the `extraPackagerArgs = []` example comment:
 
@@ -78,8 +80,11 @@ Build without reusing a Gradle daemon, so the production environment is loaded
 for this exact artifact:
 
 ```bash
-ANDROID_HOME=/opt/homebrew/share/android-commandlinetools
-export ANDROID_HOME ANDROID_SDK_ROOT="$ANDROID_HOME"
+ANDROID_HOME=/data/services/android-sdk
+JAVA_HOME="$(/usr/libexec/java_home -v 17)"
+export ANDROID_HOME ANDROID_SDK_ROOT="$ANDROID_HOME" JAVA_HOME
+export PATH="$ANDROID_HOME/platform-tools:$PATH"
+cp /data/services/android-signing/multica-debug.keystore apps/mobile/android/app/debug.keystore
 
 (
   cd apps/mobile/android

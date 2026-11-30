@@ -1,6 +1,6 @@
 ---
 name: multica-selfhost-release
-description: This skill should be used when the user asks to "deploy Multica self-hosted", "sync upstream/main", "update dj", "run a selfhost release", "package Multica desktop", "deploy Loop sync", or "merge or rebase a selfhost branch". It deploys through direct SSH to dj, manages Loop sync on my-mini, and packages the self-hosted Multica app.
+description: Use for self-hosted Multica releases, upstream synchronization, dj deployment, desktop packaging, Loop sync, and personal Android builds from my-mini.
 ---
 
 # Multica Selfhost Release
@@ -10,12 +10,12 @@ Use this skill for the recurring self-hosted Multica release path:
 1. Commit only task-related changes on the current branch.
 2. Inspect the branch lifecycle and published state, then choose merge, rebase, or no-op for `upstream/main`.
 3. Push normally after merge/no-op; use `--force-with-lease` only when rebasing an already-published branch.
-4. Build the current branch's `multica` CLI, uninstall Homebrew `multica`, and install the binary to `~/.local/bin/multica` locally and on `my-mini`.
-5. Build and typecheck the web app natively on this Mac; package only `apps/web/.next` with macOS metadata disabled.
-6. Update `dj:~/apps/multica` through direct local `ssh dj`, install Linux dependencies, run migrations, build Linux Go binaries, and atomically replace the uploaded `.next` artifact.
-7. Run local `./scripts/package.sh`.
-8. Replace local `/Applications/Multica.app` with the generated app bundle.
-9. Verify remote services and local app/CLI version/config.
+4. Build the CLI on my-mini, install it locally and on my-mbp.
+5. Typecheck and build the web app natively on my-mini; package only `apps/web/.next`.
+6. Deploy to `dj:~/apps/multica`, retaining the migration and rollback safeguards.
+7. Run `./scripts/package.sh` on my-mini.
+8. Transfer and install the generated app on my-mbp.
+9. Verify the pinned commit, both CLIs, the desktop app, and remote services.
 
 ## Choose Merge or Rebase
 
@@ -39,7 +39,8 @@ Use this decision order:
 
 The script's `auto` mode uses published state as a conservative mechanical proxy: published branch -> merge; unpublished branch -> rebase. For a known long-lived branch, explicitly set `MULTICA_UPSTREAM_SYNC_STRATEGY=merge` rather than relying only on the proxy.
 
-`dj` is directly reachable from this Mac with `ssh dj`; use that route for the deployment checkout, protected release window, and remote verification. `my-mini` hosts the separately installed and signed CLI and the independent Loop sync service.
+Run releases from `my-mini:/data/workspace/multica`. `my-mbp` receives the CLI and desktop app. `dj` hosts the backend and frontend; verify SSH connectivity before deployment. Loop sync runs independently on my-mini.
+Use a login shell on my-mini so `/opt/homebrew/bin/bash` (Bash 5), Go, Node, and pnpm are on `PATH`. The macOS system Bash 3 cannot parse the release script.
 
 ## Loop Sync on my-mini
 
@@ -55,8 +56,11 @@ Run the focused tests and update the service without syncing configuration or st
 
 ```bash
 node --test apps/loop-sync/*.test.mjs
-rsync -az apps/loop-sync/ my-mini:apps/loop-sync/
-ssh my-mini 'export PATH="$HOME/.local/bin:$PATH" SUPER_ROOT="$HOME/.super"; super restart multica-loop-sync --wait-healthy --timeout 30; super info multica-loop-sync; super logs multica-loop-sync --tail 50'
+rsync -az apps/loop-sync/ "$HOME/apps/loop-sync/"
+export PATH="$HOME/.local/bin:$PATH" SUPER_ROOT="$HOME/.super"
+super restart multica-loop-sync --wait-healthy --timeout 30
+super info multica-loop-sync
+super logs multica-loop-sync --tail 50
 ```
 
 If the service is not registered, create the user-level Super declaration with the paths above and apply it with `super apply --file ~/.super/conf/conf.d/loop-sync.toml`. An empty `bindings` array keeps the service running but does not synchronize anything. After editing configuration or credentials, restart the service; check logs and verify actual task synchronization separately from Super's process health.
@@ -71,7 +75,7 @@ If the service is not registered, create the user-level Super declaration with t
 - If a rebase intentionally rewrites published history, the deployment checkout may no longer fast-forward. The script must stop rather than reset automatically; inspect the remote commits and only perform a manual reset after separately confirming the rewrite and target SHA.
 - Never use a force push after merge. Never use plain `--force`; a published rebase requires `--force-with-lease`.
 - Pin one final `HEAD` after synchronization. Build the CLI, update the deployment checkout, package the desktop app, and verify all artifacts against that commit. If conflict repair or any other fix creates a later commit, restart the full workflow from CLI build; never mix artifacts from different commits.
-- On `my-mini`, ad-hoc sign the uploaded CLI before replacing `~/.local/bin/multica`, then run `codesign --verify --strict` and `multica version`.
+- On `my-mbp`, ad-hoc sign the uploaded CLI before replacing `~/.local/bin/multica`, then verify its signature and version.
 
 ## Native OMP Merge Policy (2026-08-11)
 
@@ -89,7 +93,7 @@ When resolving future `upstream/main` conflicts, retain these native semantics e
 
 ## Local Web Artifact Deployment
 
-Build the web app natively on this Mac. This is the default because the verified native build completes in about one minute, while Webpack on the constrained self-host and Linux/amd64 emulation on Apple Silicon can stall or consume more than 4 GiB.
+Build the web app natively on my-mini. Keep Linux-native dependencies and Go binaries on the self-host.
 
 - Run `pnpm --filter @multica/web typecheck`, then build with `MULTICA_WEB_TYPECHECK_ALREADY_PASSED=1`.
 - Restore generated `apps/web/next-env.d.ts` immediately after the build so the pinned release version never gains a false `-dirty` suffix.
@@ -107,7 +111,7 @@ Do not substitute Bun or a `linux/amd64` Docker build on this Apple Silicon host
 Before running the full workflow:
 
 ```bash
-cd /Users/dong/.wtc/projects/multica
+cd /data/workspace/multica
 git status --short --branch
 git log --oneline --decorate -5
 ```
@@ -146,23 +150,9 @@ git push origin "$branch"                         # unpublished branch
 git push --force-with-lease origin "$branch"      # published branch, rewrite explicitly intended
 ```
 
-Build and install the current CLI on this Mac and on `my-mini`:
+Build the CLI on my-mini and install it locally and on my-mbp using `run_release.sh`. The script signs the uploaded binary and verifies the commit on both hosts.
 
-```bash
-cd /Users/dong/.wtc/projects/multica
-(cd server && go build -ldflags "-X main.version=$(git describe --tags --always --dirty) -X main.commit=$(git rev-parse --short HEAD) -X main.date=$(date -u '+%Y-%m-%dT%H:%M:%SZ')" -o bin/multica ./cmd/multica)
-
-brew list --formula multica >/dev/null 2>&1 && brew uninstall multica || true
-mkdir -p ~/.local/bin
-install -m 0755 server/bin/multica ~/.local/bin/multica
-~/.local/bin/multica version
-
-ssh my-mini 'zsh -lc "mkdir -p ~/.local/bin && if command -v brew >/dev/null 2>&1 && brew list --formula multica >/dev/null 2>&1; then brew uninstall multica; fi"'
-scp server/bin/multica my-mini:~/.local/bin/multica.upload
-ssh my-mini 'zsh -lc "chmod 0755 ~/.local/bin/multica.upload && codesign --force --sign - ~/.local/bin/multica.upload && mv ~/.local/bin/multica.upload ~/.local/bin/multica && codesign --verify --strict ~/.local/bin/multica && ~/.local/bin/multica version"'
-```
-
-Update and deploy remote through direct local `ssh dj`; use `run_release.sh` for the exact implementation rather than copying a partial inline command. The remote CLI preflight is read-only and must run against the existing schema before service stop, backup, or any application DDL. `status` remains strict and is only called after successful `migrate up` has created its state table. A no-op report is accepted only for `complete` or `not_initialized`; a contradictory unfinished maintenance state fails closed before stopping services. Accepted no-op reports skip GitLab backup/cutover work and preserve the ordinary stop/migrate/replace/restart/verify path. New releases build `gitlab-vcs-migrate` from the remote checkout after verifying the final pinned `HEAD`. A durable `preparing` record lets the exact same HEAD resume after interruption before the state table exists; a failed migration leaves services stopped and never probes strict status. Restoring/restore-blocked cutovers and restored old-service recovery are handled first with the saved pinned tool.
+Deploy to `dj` with `run_release.sh`. The remote CLI preflight is read-only and must run against the existing schema before service stop, backup, or any application DDL. `status` remains strict and is called only after successful `migrate up`. A no-op report is accepted only for `complete` or `not_initialized`; a contradictory unfinished maintenance state fails closed. The script builds `gitlab-vcs-migrate` from the pinned remote checkout and preserves the existing recovery and maintenance-gate workflow.
 
 ### Legacy GitLab Cutover During Release
 
@@ -177,47 +167,27 @@ For a shutdown where the operator explicitly confirms the deployment is unused a
 
 If the workspace `.env` defines `REDIS_URL`, the script runs a read-only probe using `to_regclass` and checks only legacy tables that exist, so finalized deployments with all old tables absent can continue normally. An empty full legacy schema permits the ordinary release path; a partial schema or indeterminate query fails closed for inspection. If legacy GitLab rows exist, release stops before service/migration/Hook changes: `REDIS_URL` enables WeCom RelayOutbound's bounded **in-process** queue, and this binary has no per-replica ingress-quiesce/drain acknowledgement. Neither `systemctl stop` nor inspecting Redis queues proves that the in-process queue drained. There is no supported manual command to unblock this release; first deploy a compatible relay with a verifiable per-replica drain acknowledgement and update release validation to verify every replica. Do not attempt this cutover with the old relay. Deployments with no legacy rows retain the ordinary release path; the currently inspected `dj` environment has no `REDIS_URL`.
 
-Build and install locally:
+Package on my-mini and install the app on my-mbp with `run_release.sh`. The target must have `~/.multica/desktop.json`; its runtime configuration is not embedded in the app.
 
-```bash
-cd /Users/dong/.wtc/projects/multica
-./scripts/package.sh
-osascript -e 'tell application "Multica" to quit' || true
-rm -rf /Applications/Multica.app
-ditto apps/desktop/dist/mac-arm64/Multica.app /Applications/Multica.app
-xattr -dr com.apple.quarantine /Applications/Multica.app || true
-open -a /Applications/Multica.app
-```
-
-Verify:
-
-```bash
-/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' /Applications/Multica.app/Contents/Info.plist
-~/.local/bin/multica version
-ssh my-mini 'zsh -lc "~/.local/bin/multica version"'
-cat ~/.multica/desktop.json
-ssh dj 'cd ~/apps/multica && git status --short --branch && git rev-parse HEAD && systemctl is-active multica-backend multica-frontend'
-```
-
-Verify that the local app version, local CLI commit, `my-mini` CLI commit, remote checkout SHA, and expected final `HEAD` all match. A mismatch means the release is incomplete; rebuild and reinstall from the final commit.
+Verify both CLI commits, the desktop app version, the remote checkout SHA and service health against the pinned final `HEAD`. A mismatch means the release is incomplete.
 
 ## Scripted Path
 
 For the routine case where the local worktree is already clean and all changes are committed, run:
 
 ```bash
-/Users/dong/.wtc/projects/multica/.agents/skills/multica-selfhost-release/scripts/run_release.sh
+/data/workspace/multica/.agents/skills/multica-selfhost-release/scripts/run_release.sh
 ```
 
 Useful environment overrides:
 
 ```bash
-MULTICA_REPO=/Users/dong/.wtc/projects/multica
+MULTICA_REPO=/data/workspace/multica
 MULTICA_UPSTREAM_SYNC_STRATEGY=auto  # auto | merge | rebase
 MULTICA_UPSTREAM_PIN="<full 40- or 64-character commit SHA>" # optional; freeze reviewed upstream baseline
 MULTICA_GITLAB_CONFIGURATION_ONLY=1 # only with explicit operator confirmation of unused deployment
-MULTICA_MY_MINI_HOST=my-mini       # CLI installation host only
-MULTICA_REMOTE_HOST=dj             # direct deployment host
+MULTICA_DESKTOP_HOST=my-mbp       # CLI and desktop app installation host
+MULTICA_REMOTE_HOST=dj            # deployment host
 MULTICA_REMOTE_DIR=/home/ubuntu/apps/multica
 MULTICA_REMOTE_NAME=wingeddragon
 MULTICA_WEB_BUILD_MAX_OLD_SPACE_SIZE_MB=4096

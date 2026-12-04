@@ -65,6 +65,21 @@ var legacyDuplicateMigrationStems = map[string][]string{
 var deployedMergeMigrationPrefixCollisions = map[string][]string{
 	"585": {"585_issue_workflow_owner", "585_runtime_profile_restore_omp_after_muse"},
 	"710": {"710_autopilot_quota_limit_notice", "710_runtime_profile_restore_supported_types"},
+	"754": {"754_issue_stage_blockers_skip_top_level", "754_gitlab_pipeline_job_vcs_pr_key"},
+	"755": {"755_task_usage_hourly_rollup_hour_key", "755_gitlab_mr_approval_legacy_id_uidx"},
+	"756": {"756_task_transcript_purge", "756_gitlab_mr_detail_nullable"},
+	"757": {"757_verification_code_hash_and_lockout", "757_gitlab_system_hook_inventory_attestation"},
+	"758": {"758_verification_code_lockout_email_idx", "758_vcs_gitlab_project_pkey"},
+	"759": {"759_agent_secret_sealed_columns", "759_vcs_gitlab_project_scope_key"},
+	"760": {"760_data_encryption_key", "760_vcs_gitlab_migration_id_map_pkey"},
+	"761": {"761_agent_tool_details_visibility", "761_vcs_gitlab_migration_id_map_unified_key"},
+	"762": {"762_issue_blocker_stage_covers_manual", "762_vcs_gitlab_migration_state_pkey"},
+	"763": {"763_workspace_object_purge", "763_vcs_gitlab_migration_snapshot_pkey"},
+	"764": {"764_account_deletion", "764_vcs_gitlab_migration_hook_pkey"},
+	"765": {"765_account_deletion_user_idx", "765_vcs_gitlab_migration_delivery_pkey"},
+	"766": {"766_account_deletion_due_idx", "766_vcs_gitlab_mr_detail_pkey"},
+	"767": {"767_agent_task_queue_cancelled_by_idx", "767_vcs_gitlab_system_hook_attestation_pkey"},
+	"768": {"768_workspace_deletion_pending", "768_gitlab_vcs_cutover_constraints"},
 }
 
 var migrationPrefixPattern = regexp.MustCompile(`^(\d+)_`)

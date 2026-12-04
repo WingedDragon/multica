@@ -125,7 +125,7 @@ func TestGitLabMigrationWebSocketGateClosesEstablishedCollabAndAllowsReconnect(t
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
-	gate := testHandler.GitLabMigrationWebSocketGate(client.Proxy(), 10*time.Millisecond)
+	gate := testHandler.GitLabMigrationWebSocketGate(client.Proxy(10, func(r *http.Request) string { return r.RemoteAddr }), 10*time.Millisecond)
 	api := httptest.NewServer(gate)
 	defer api.Close()
 

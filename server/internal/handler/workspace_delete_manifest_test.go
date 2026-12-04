@@ -22,6 +22,7 @@ const (
 var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"cloud_agent_connection":                       workspaceDelete,
 	"activity_log":                                 workspaceDelete,
+	"account_deletion": workspaceDeleteKeep, // Account-scoped deletion audit, not workspace-owned.
 	"agent":                                        workspaceDelete,
 	"agent_builder_draft":                          workspaceDelete,
 	"agent_invocation_target":                      workspaceDelete,
@@ -131,6 +132,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"member_delegation_day":                        workspaceDeleteKeep, // user-scoped telemetry ledger, no workspace_id
 	"agent_mcp_server":                             workspaceDelete,
 	"workspace_mcp_server":                         workspaceDelete,
+	"workspace_object_purge": workspaceDeleteSettle, // Durable purge intent for the deleted workspace's stored objects.
 	"notification_preference":                      workspaceDelete,
 	"personal_access_token":                        workspaceDeleteKeep,
 	"pinned_item":                                  workspaceDelete,

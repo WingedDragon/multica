@@ -129,6 +129,13 @@ export type {
 export { RUNTIME_PROFILE_PROTOCOL_FAMILIES, RUNTIME_PROFILE_RUNTIME_TYPES } from "./agent";
 export type { Workspace, WorkspaceRepo, WorkspaceMcpServer, Member, MemberRole, User, MemberWithUser, Invitation, ShareLink, ShareLinkInfo } from "./workspace";
 export type {
+  AccountDeletionWorkspace,
+  AccountDeletionBlockerKind,
+  AccountDeletionBlocker,
+  AccountDeletionPreflight,
+  AccountDeletionErrorCode,
+} from "./account-deletion";
+export type {
   PluginInstallation,
   PluginConfigField,
   PluginConfigFieldType,
@@ -470,6 +477,7 @@ export type {
   WorkspacePlanLimits,
   WorkspaceAutopilotAddonSummary,
   WorkspaceAutopilotAddonPrice,
+  WorkspaceLaunchDiscount,
   CreateWorkspaceAutopilotAddonCheckoutRequest,
   CreateWorkspaceAutopilotAddonCheckoutResponse,
   WorkspaceAutopilotAddonCheckoutStatus,
@@ -494,6 +502,7 @@ export type {
   WorkspaceFeatures,
   WorkspaceFeatureLimits,
   MemberLimit,
+  GuestLimit,
   StorageUsage,
   AppCallUsage,
   AppCallMemberUsage,

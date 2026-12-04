@@ -560,17 +560,17 @@ func TestPiExecuteTurnErrorActivityAndRetryRecoveryCancelTimer(t *testing.T) {
 		t.Skip("shell-script fixture is POSIX-only")
 	}
 
-	const grace = 100 * time.Millisecond
+	const grace = time.Second
 	script := "#!/bin/sh\n" +
 		"cat > /dev/null\n" +
 		`printf '%s\n' '{"type":"agent_start"}'` + "\n" +
 		`printf '%s\n' '{"type":"turn_start"}'` + "\n" +
 		`printf '%s\n' '{"type":"turn_end","message":{"role":"assistant","model":"test","stopReason":"error","errorMessage":"temporary provider error"}}'` + "\n" +
-		"sleep 0.06\n" +
+		"sleep 0.6\n" +
 		`printf '%s\n' '{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"retrying"}}'` + "\n" +
-		"sleep 0.06\n" +
+		"sleep 0.6\n" +
 		`printf '%s\n' '{"type":"auto_retry_start","attempt":1,"maxAttempts":3,"delayMs":1}'` + "\n" +
-		"sleep 0.15\n" +
+		"sleep 1.2\n" +
 		`printf '%s\n' '{"type":"turn_start"}'` + "\n" +
 		`printf '%s\n' '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"recovered"}}'` + "\n" +
 		`printf '%s\n' '{"type":"turn_end","message":{"role":"assistant","model":"test"}}'` + "\n"
@@ -622,15 +622,19 @@ func TestPiTurnErrorGuardExpireWaitsForInFlightTool(t *testing.T) {
 func TestPiTurnErrorGuardExpireIgnoresRecoveredTurn(t *testing.T) {
 	t.Parallel()
 
-	expired := 0
-	guard := newPiTurnErrorGuard(time.Hour, func() { expired++ })
-	t.Cleanup(func() { guard.finish() })
+	for _, eventType := range []string{"turn_start", "auto_retry_start"} {
+		t.Run(eventType, func(t *testing.T) {
+			expired := 0
+			guard := newPiTurnErrorGuard(time.Hour, func() { expired++ })
+			t.Cleanup(func() { guard.finish() })
 
-	guard.record("temporary provider error")
-	guard.observeEvent("turn_start")
-	guard.expire(guard.generation)
-	if expired != 0 || guard.graceExpired {
-		t.Fatalf("expire after recovery stopped the run (calls=%d, graceExpired=%v)", expired, guard.graceExpired)
+			guard.record("temporary provider error")
+			guard.observeEvent(eventType)
+			guard.expire(guard.generation)
+			if expired != 0 || guard.graceExpired {
+				t.Fatalf("expire after %s stopped the run (calls=%d, graceExpired=%v)", eventType, expired, guard.graceExpired)
+			}
+		})
 	}
 }
 
